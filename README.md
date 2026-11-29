@@ -498,18 +498,21 @@ Webhook Resenda jest podpisany jak webhook Stripe'a (Svix: nagłówki `svix-id`,
 
 ## Kolejka i oferty miejsc (Etap IV — część Olka)
 
-Frontend kolejki i moduły poczty są przygotowane na zaślepkach kontraktu.
+Frontend kolejki czeka na endpointy A; moduły poczty są podłączone do backendu B.
 Podgląd lokalny: `/dev/kolejka` (tylko development), podgląd maila:
 `pnpm email:offer:preview`. [Opis integracji i pozostałych zależności](docs/waitlist-frontend-mail.md).
-Backend B (`lib/waitlist-queue.ts`) jest gotowy: `markOfferMissed` do podłączenia
-w `POST /api/webhooks/resend`, wysyłkę ofert woła `advanceWaitlist`. Nie wykonano
-jeszcze rzeczywistej wysyłki oferty.
+`POST /api/webhooks/resend` weryfikuje podpis Svix i woła `markOfferMissed`
+z backendu B (`lib/waitlist-queue.ts`); następnie wysyła zaległe oferty.
+Wysyłkę i ponowienia uruchamia też `advanceWaitlist`.
+`tests/resend-queue-integration.test.ts` sprawdza route, prawdziwe transakcje B
+i outbox C na izolowanej bazie, z mockiem HTTP Resenda. Nie wykonano jeszcze
+rzeczywistej wysyłki oferty — wymaga klucza, sekretu webhooka i `APP_URL`.
 
 ### Zagrożenia Etapu IV — Resend
 
-| Zagrożenie                                | Zabezpieczenie w C                                                             | Zależność do domknięcia                                   |
+| Zagrożenie                                | Zabezpieczenie w C                                                             | Podłączona obsługa w B                                    |
 | ----------------------------------------- | ------------------------------------------------------------------------------ | --------------------------------------------------------- |
-| Timeout, 5xx, utrata odpowiedzi           | Timeout 5 s, zapis próby przed wysyłką, trwały klucz i body, ograniczone retry | Wyzwalacze B muszą ponawiać zaległe wiadomości            |
+| Timeout, 5xx, utrata odpowiedzi           | Timeout 5 s, zapis próby przed wysyłką, trwały klucz i body, ograniczone retry | Wyzwalacze B ponawiają zaległe wiadomości                 |
 | Podwójny mail przy równoległych żądaniach | Atomowe przejęcie próby i klucz idempotencji per oferta                        | B tworzy nowy stan `mail` tylko dla nowej oferty          |
 | 429                                       | Cooldown respektuje `Retry-After`; odczyty nie przesuwają terminu              | Wygaszenie oferty niezależne od poczty                    |
 | Stałe 4xx / brak webhooka                 | Brak niekontrolowanych ponowień; `sent` nie oznacza `delivered`                | B wygasza ofertę i przydziela miejsce następnej osobie    |
