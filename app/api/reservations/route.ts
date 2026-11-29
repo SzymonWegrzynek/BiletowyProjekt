@@ -1,11 +1,21 @@
 import { MongoServerError, ObjectId } from "mongodb";
-import { eventsCollection, getClient, reservationsCollection } from "@/lib/db";
+import {
+  eventsCollection,
+  getClient,
+  reservationsCollection,
+  waitlistCollection,
+} from "@/lib/db";
 import { apiError } from "@/lib/errors";
 import { clientIp, takeReservationSlot } from "@/lib/rate-limit";
 import { reservationExpiresAt } from "@/lib/reservation";
 import { createReservationSchema, type Reservation } from "@/lib/schemas";
+import { advanceWaitlistQuietly } from "@/lib/waitlist-queue";
 
 const DUPLICATE_KEY = 11000;
+
+// Etap IV: ktoś czeka na liście tego wydarzenia, więc wolne miejsce należy
+// do kolejki, nie do zwykłej rezerwacji.
+class SeatBelongsToWaitlist extends Error {}
 
 export async function POST(request: Request) {
   const body = await request.json().catch(() => null);
@@ -39,6 +49,9 @@ export async function POST(request: Request) {
     );
   }
 
+  // Etap IV: zwolnione miejsca najpierw zamieniamy w oferty dla kolejki.
+  await advanceWaitlistQuietly(eventId);
+
   const reservation: Reservation = {
     _id: new ObjectId(),
     ...parsed.data,
@@ -61,11 +74,23 @@ export async function POST(request: Request) {
           { eventId, seatId, status: "held", expiresAt: { $lte: now } },
           { session },
         );
+        // Ktoś czeka na liście → wolne miejsce jest kolejki (karta B odda
+        // je pierwszej osobie). Odczyt w tej samej transakcji; zapis na liście
+        // jest możliwy tylko na wyprzedanym wydarzeniu, więc gdy jest wolne
+        // miejsce, nikt równolegle nie dopisze się do kolejki.
+        const queued = await waitlistCollection().findOne(
+          { eventId, status: "waiting" },
+          { session, projection: { _id: 1 } },
+        );
+        if (queued) throw new SeatBelongsToWaitlist();
         await reservations.insertOne(reservation, { session });
       }),
     );
   } catch (error) {
-    if (error instanceof MongoServerError && error.code === DUPLICATE_KEY) {
+    if (
+      error instanceof SeatBelongsToWaitlist ||
+      (error instanceof MongoServerError && error.code === DUPLICATE_KEY)
+    ) {
       // Miejsce już zajęte — ale jeśli to ten sam klient ponawia tę samą
       // rezerwację (podwójny klik, retry po timeoucie), oddajemy mu ją zamiast
       // 409. Zapis już rozstrzygnął indeks, to tylko odczyt zwycięzcy.

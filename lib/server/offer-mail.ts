@@ -1,36 +1,16 @@
-import type { ObjectId } from "mongodb";
-import type { Event, Reservation } from "../schemas.ts";
+import type {
+  Event,
+  Reservation,
+  WaitlistEntry as WaitlistOffer,
+} from "../schemas.ts";
 import { formatSeat } from "../format.ts";
 import { joinWaitlistSchema, waitlistIdSchema } from "../waitlist.ts";
 
-// Roboczy kontrakt B → C z Trello. Id rezerwacji jest stringiem jak w API.
-export type WaitlistOffer = {
-  _id: ObjectId;
-  eventId: string;
-  email: string;
-  customerName: string;
-  status: "waiting" | "offered" | "done" | "missed" | "left";
-  joinedAt: Date;
-  reservationId?: string;
-  offerExpiresAt?: Date;
-  mail?: OfferMailState;
-};
-export type OfferMailState = {
-  status: "pending" | "failed" | "sent" | "delivered" | "bounced";
-  messageId?: string;
-  operationId?: string;
-  requestBody?: string;
-  firstAttemptAt?: Date;
-  attempts?: number;
-  attemptToken?: string;
-  leaseUntil?: Date;
-  nextAttemptAt?: Date;
-  retryable?: boolean;
-  lastError?: string;
-  acceptedAt?: Date;
-  // Bounce jest przetwarzany ponownie, jeżeli B poprzednio zgłosił błąd.
-  bounceHandledAt?: Date;
-};
+// Kontrakt B → C (CLAUDE.md, „Etap IV”). Typy są w lib/schemas.ts.
+export type {
+  WaitlistEntry as WaitlistOffer,
+  WaitlistMailState as OfferMailState,
+} from "../schemas.ts";
 const escape = (text: string) =>
   text.replace(
     /[&<>"']/g,

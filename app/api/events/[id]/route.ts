@@ -1,6 +1,7 @@
 import { eventsCollection, reservationsCollection } from "@/lib/db";
 import { apiError } from "@/lib/errors";
 import { activeReservationFilter } from "@/lib/reservation";
+import { advanceWaitlistQuietly } from "@/lib/waitlist-queue";
 
 export async function GET(
   _request: Request,
@@ -14,6 +15,11 @@ export async function GET(
     { projection: { _id: 1, title: 1, date: 1, time: 1, stage: 1, price: 1 } },
   );
   if (!event) return apiError("NOT_FOUND", "Nie ma takiego spektaklu");
+
+  // Etap IV: zwolnione miejsca najpierw dostaje kolejka (bez crona — każdy
+  // odczyt widowni przesuwa kolejkę). Dopiero potem liczymy takenSeats,
+  // więc miejsce oddane w ofercie nie wygląda na wolne.
+  await advanceWaitlistQuietly(id);
 
   const now = new Date();
   const taken = await reservationsCollection()

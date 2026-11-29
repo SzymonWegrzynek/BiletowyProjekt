@@ -21,6 +21,11 @@ const ERRORS = {
     status: 409,
     message: "Masz za mało punktów. Odśwież saldo i wybierz mniej punktów.",
   },
+  // Etap IV: zapis na listę oczekujących tylko na wyprzedanym wydarzeniu.
+  NOT_SOLD_OUT: {
+    status: 409,
+    message: "Są jeszcze wolne miejsca — zarezerwuj miejsce zamiast czekać",
+  },
   RATE_LIMITED: {
     status: 429,
     message: "Za dużo prób rezerwacji. Spróbuj ponownie za chwilę.",

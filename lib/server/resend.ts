@@ -21,15 +21,15 @@ export function allowedRecipient(email: string, live: boolean) {
 export class ResendSendError extends Error {
   readonly retryable: boolean;
   readonly kind: string;
-  constructor(
-    kind: string,
-    retryable: boolean,
-    public readonly retryAfterMs?: number,
-  ) {
+  readonly retryAfterMs?: number;
+  // Bez „public readonly” w parametrach: node --experimental-strip-types
+  // (skrypty pnpm) nie obsługuje parameter properties.
+  constructor(kind: string, retryable: boolean, retryAfterMs?: number) {
     super("Resend nie potwierdził przyjęcia wiadomości");
     this.name = "ResendSendError";
     this.kind = kind;
     this.retryable = retryable;
+    this.retryAfterMs = retryAfterMs;
   }
 }
 

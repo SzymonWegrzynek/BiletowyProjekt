@@ -6,6 +6,7 @@ import type {
   LoyaltyOperation,
   RateLimitWindow,
   Reservation,
+  WaitlistEntry,
 } from "./schemas.ts";
 
 // Jeden klient na proces: hot reload w dev nie może otwierać nowych połączeń.
@@ -62,6 +63,11 @@ export function checkoutAttemptsCollection() {
   return getDb().collection<CheckoutAttempt>("checkoutAttempts");
 }
 
+// Etap IV: lista oczekujących (CLAUDE.md, „Etap IV”).
+export function waitlistCollection() {
+  return getDb().collection<WaitlistEntry>("waitlist");
+}
+
 // Indeksy pilnują invariantów: jedno miejsce = jeden dokument, jeden kod = jeden bilet.
 // createIndex jest idempotentne. Wołają to `pnpm db:setup` i testy.
 export async function ensureIndexes(): Promise<void> {
@@ -81,6 +87,32 @@ export async function ensureIndexes(): Promise<void> {
   );
   // Próby płatności z punktami do dokończenia (zwrot punktów) — po stanie.
   await checkoutAttemptsCollection().createIndex({ status: 1, updatedAt: 1 });
+  // Etap IV — lista oczekujących.
+  const waitlist = waitlistCollection();
+  // Jeden aktywny wpis (waiting / offered) na e-mail i wydarzenie: ponowny
+  // zapis trafia na E11000 i oddaje istniejący waitlistId (karta A). Po
+  // done / missed / left można zapisać się znowu.
+  await waitlist.createIndex(
+    { eventId: 1, email: 1 },
+    {
+      unique: true,
+      name: "waitlist_active_email",
+      partialFilterExpression: { status: { $in: ["waiting", "offered"] } },
+    },
+  );
+  // Kolejka: pierwsza osoba waiting (joinedAt, _id), pozycja, oferty
+  // do zamknięcia — wszystko po { eventId, status }.
+  await waitlist.createIndex({ eventId: 1, status: 1, joinedAt: 1, _id: 1 });
+  // Webhook Stripe: opłacona rezerwacja → wpis "done".
+  await waitlist.createIndex(
+    { reservationId: 1 },
+    { partialFilterExpression: { reservationId: { $exists: true } } },
+  );
+  // Webhook Resenda szuka oferty po id maila.
+  await waitlist.createIndex(
+    { "mail.messageId": 1 },
+    { partialFilterExpression: { "mail.messageId": { $exists: true } } },
+  );
   // Liczniki limitu sprząta TTL po końcu okna; limit działa i bez tego indeksu.
   await rateLimitsCollection().createIndex(
     { expiresAt: 1 },

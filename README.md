@@ -99,20 +99,24 @@ Baza jest **wspólna, w chmurze (Atlas)** — nie trzeba niczego instalować lok
 
 ## Zmienne środowiskowe
 
-| Zmienna                   | Opis                                              |
-| ------------------------- | ------------------------------------------------- |
-| `MONGODB_URI`             | adres klastra Atlas (z hasłem)                    |
-| `MONGODB_DB`              | wspólna baza aplikacji: `teatr`                   |
-| `MONGODB_DB_TEST`         | baza dla `pnpm test`: `teatr-test` (domyślnie)    |
-| `RESERVATION_TTL_MINUTES` | czas ważności rezerwacji w minutach (15)          |
-| `RESERVATION_RATE_LIMIT`  | rezerwacje z 1 IP na 10 s, potem 429 (30)         |
-| `STRIPE_SECRET_KEY`       | klucz testowy Stripe `sk_test_…`                  |
-| `STRIPE_WEBHOOK_SECRET`   | sekret webhooka `whsec_…`                         |
-| `APP_URL`                 | adres aplikacji, np. `http://localhost:3000`      |
-| `VOUCHERIFY_APP_ID`       | Voucherify: Application ID (Sandbox)              |
-| `VOUCHERIFY_SECRET_KEY`   | Voucherify: Secret Key (Sandbox)                  |
-| `VOUCHERIFY_CAMPAIGN_ID`  | id kampanii lojalnościowej `camp_…`               |
-| `VOUCHERIFY_API_URL`      | adres API (domyślnie `https://api.voucherify.io`) |
+| Zmienna                   | Opis                                                       |
+| ------------------------- | ---------------------------------------------------------- |
+| `MONGODB_URI`             | adres klastra Atlas (z hasłem)                             |
+| `MONGODB_DB`              | wspólna baza aplikacji: `teatr`                            |
+| `MONGODB_DB_TEST`         | baza dla `pnpm test`: `teatr-test` (domyślnie)             |
+| `RESERVATION_TTL_MINUTES` | czas ważności rezerwacji w minutach (15)                   |
+| `RESERVATION_RATE_LIMIT`  | rezerwacje z 1 IP na 10 s, potem 429 (30)                  |
+| `STRIPE_SECRET_KEY`       | klucz testowy Stripe `sk_test_…`                           |
+| `STRIPE_WEBHOOK_SECRET`   | sekret webhooka `whsec_…`                                  |
+| `APP_URL`                 | adres aplikacji, np. `http://localhost:3000`               |
+| `VOUCHERIFY_APP_ID`       | Voucherify: Application ID (Sandbox)                       |
+| `VOUCHERIFY_SECRET_KEY`   | Voucherify: Secret Key (Sandbox)                           |
+| `VOUCHERIFY_CAMPAIGN_ID`  | id kampanii lojalnościowej `camp_…`                        |
+| `VOUCHERIFY_API_URL`      | adres API (domyślnie `https://api.voucherify.io`)          |
+| `RESEND_API_KEY`          | klucz API Resenda (`re_…`), przekazujemy prywatnie         |
+| `RESEND_FROM`             | nadawca, bez domeny: `Kasa teatru <onboarding@resend.dev>` |
+| `RESEND_MODE`             | `test` = tylko adresy `…@resend.dev`                       |
+| `RESEND_WEBHOOK_SECRET`   | sekret podpisu webhooka Resenda (`whsec_…`)                |
 
 - Pliku `.env` **nie commitujemy**. Adres bazy przekazujemy sobie prywatnie.
 - Nowa zmienna = wpis w `.env.example`.
@@ -413,13 +417,72 @@ pnpm loyalty:pending --finish --email=jan@example.com
 - Na limicie zapytań skrypt przerywa pracę. Uruchom go ponownie po czasie z komunikatu.
 - Operacje `failed` (odrzucone przez Voucherify) wymagają ręcznego sprawdzenia w panelu Voucherify.
 
+## Lista oczekujących (Etap IV)
+
+Na wyprzedanym wydarzeniu klient zapisuje się na listę. Gdy miejsce się zwolni, pierwsza osoba z kolejki dostaje je jako **zwykłą rezerwację** (15 min, w trybie testowym 2 min) i mail z linkiem do zapłaty. Nie zapłaci albo mail nie dojdzie → miejsce dostaje następna osoba. Kontrakt wewnętrzny (kolekcja `waitlist`, statusy, sygnały między kartami): `CLAUDE.md`, sekcja „Etap IV”.
+
+| Karta | Kto    | Co                                                                                            |
+| ----- | ------ | --------------------------------------------------------------------------------------------- |
+| A     | Paweł  | `waitlist-test`, `soldOut`, `POST /api/events/:id/waitlist`, `GET`/`DELETE /api/waitlist/:id` |
+| B     | Szymon | `lib/waitlist-queue.ts`: oferta dla pierwszej osoby, wygasanie, bounce, wypisanie             |
+| C     | Olek   | mail z ofertą (Resend), `POST /api/webhooks/resend`, front kolejki                            |
+
+### Kolejka bez crona
+
+Vercel Cron na darmowym planie uruchamia zadania **najwyżej raz dziennie**, więc kolejka nie może na nim polegać. Nikt też nie „budzi” serwera w chwili wygaśnięcia rezerwacji. Kolejkę przesuwa `advanceWaitlist(eventId)` wołane przy zwykłych żądaniach:
+
+- `GET /api/events/:id` (otwarcie widowni) — przed policzeniem `takenSeats`,
+- `POST /api/reservations`,
+- webhook Stripe (spóźniona płatność ze zwrotem),
+- endpointy listy (karta A): zapis, `GET` i `DELETE /api/waitlist/:id` — strona kolejki odpytuje stan co kilka sekund, więc osoba czekająca sama przesuwa kolejkę,
+- webhook Resenda (`email.bounced` → `markOfferMissed`).
+
+Jeden krok: przeterminowane oferty → `missed`, wolne miejsca → oferty dla kolejnych osób, zaległe maile → wysyłka (także te, których wysyłka w chwili oferty się nie udała). Bez aktywnych wpisów to jedno zapytanie. Najwyżej 3 oferty / maile na żądanie, a błąd kolejki trafia tylko do logów — żądanie klienta odpowiada normalnie.
+
+**Kolejka stoi?**
+
+```bash
+pnpm waitlist:pending            # kolejki z aktywnymi wpisami: czekający, oferty, maile
+pnpm waitlist:pending --finish   # przesuwa je teraz (bezpieczne do ponawiania)
+pnpm waitlist:pending --event=waitlist-test
+```
+
+`maile zablokowane` = Resend odrzucił wiadomość na stałe albo skończyły się próby — sprawdź klucz i adres w panelu Resenda.
+
+### Resend: webhook i konfiguracja
+
+1. **Panel Resenda → Webhooks → Add endpoint:** `https://<adres-z-vercela>/api/webhooks/resend`, zdarzenia `email.sent`, `email.delivered`, `email.bounced`. Skopiuj **Signing secret** (`whsec_…`).
+2. **Vercel → Settings → Environment Variables:** `RESEND_API_KEY`, `RESEND_FROM`, `RESEND_MODE=test`, `RESEND_WEBHOOK_SECRET`, `APP_URL` (adres z Vercela) i `RESERVATION_TTL_MINUTES=2` (tryb testowy). Klucze przekazujemy prywatnie, nigdy w repo.
+3. Lokalnie to samo w `.env` (wzór w `.env.example`).
+
+Webhook Resenda jest podpisany jak webhook Stripe'a (Svix: nagłówki `svix-id`, `svix-timestamp`, `svix-signature`). Podpis sprawdzamy sami przez `node:crypto` (HMAC-SHA256, `lib/server/resend-webhook.ts`) — bez paczki `svix`. Zły podpis → 400, brak sekretu → 503, błąd bazy → 500 (Resend ponowi).
+
+**Adresy testowe:** `delivered+cokolwiek@resend.dev` — mail doręczony, `bounced@resend.dev` — mail odrzucony (`email.bounced`). Nadawca bez własnej domeny: `onboarding@resend.dev`. Darmowy plan: 100 maili dziennie, 3000 miesięcznie, w trybie bez domeny tylko na adresy testowe i adres właściciela konta.
+
+**Test webhooka lokalnie:** Resend nie dojdzie do `localhost`, więc lokalnie sprawdzamy go testami z ręcznie podpisanym zdarzeniem (`tests/resend-offer-webhook.test.ts`). Prawdziwy bounce sprawdzamy na podglądzie Vercela: zapis na listę z adresem `bounced@resend.dev` → zwolnienie miejsca → w panelu Resenda zdarzenie `email.bounced` z odpowiedzią 200 → wpis `missed`, następna osoba ma ofertę.
+
+### Zagrożenia Etapu IV — kolejka (karta B)
+
+| Zagrożenie                                                       | Jak się bronimy                                                                                                                 |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Dwa wyzwalacze naraz oddają to samo miejsce dwóm osobom          | Oferta = rezerwacja; unikalny indeks `{ eventId, seatId }` + transakcja (usunięcie wygasłej, wpis → `offered`, nowa rezerwacja) |
+| Jedna osoba z kolejki dostaje dwa miejsca                        | Warunkowy zapis `status: "waiting"` → `offered`; równoległa transakcja na tym wpisie = konflikt i ponowienie                    |
+| Przypadkowy klient zabiera zwolnione miejsce osobie z kolejki    | `POST /api/reservations` najpierw przesuwa kolejkę, a w transakcji przy niepustej kolejce odpowiada 409                         |
+| Spóźniona płatność poprzedniego właściciela po przejęciu miejsca | Jego rezerwacji już nie ma → zwrot pieniędzy (`reservation_gone`) i punktów (Etap III)                                          |
+| Spóźniona płatność za ofertę, gdy miejsca nikt nie przejął       | Rezerwacja wciąż istnieje → bilet (invariant 2), wpis `missed` → `done`                                                         |
+| Wypisanie w trakcie nadawania oferty                             | `leaveWaitlist` warunkowo: `waiting` → `left` albo zwolnienie oferty i miejsce dla następnej w jednej transakcji                |
+| Odrzucony mail (bounce) po opłaceniu oferty                      | `markOfferMissed` usuwa tylko `held`; opłacona oferta → `done`, bilet zostaje                                                   |
+| Brak crona — nikt nie budzi serwera po wygaśnięciu               | Wyzwalacze w żądaniach (wyżej) + `pnpm waitlist:pending --finish`                                                               |
+| Mail z ofertą nie wyszedł w chwili oferty (awaria Resenda)       | Oferta powstaje z `mail.status: "pending"` (outbox); każdy kolejny wyzwalacz ponawia wysyłkę z tym samym kluczem idempotencji   |
+
 ## Kolejka i oferty miejsc (Etap IV — część Olka)
 
 Frontend kolejki i moduły poczty są przygotowane na zaślepkach kontraktu.
 Podgląd lokalny: `/dev/kolejka` (tylko development), podgląd maila:
 `pnpm email:offer:preview`. [Opis integracji i pozostałych zależności](docs/waitlist-frontend-mail.md).
-Pełny przepływ wymaga backendów A/B; handler webhooka Resend czeka na podłączenie
-`markOfferMissed`. Nie wykonano jeszcze rzeczywistej wysyłki oferty.
+Backend B (`lib/waitlist-queue.ts`) jest gotowy: `markOfferMissed` do podłączenia
+w `POST /api/webhooks/resend`, wysyłkę ofert woła `advanceWaitlist`. Nie wykonano
+jeszcze rzeczywistej wysyłki oferty.
 
 ### Zagrożenia Etapu IV — Resend
 
