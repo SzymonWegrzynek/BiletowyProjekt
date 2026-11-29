@@ -195,6 +195,10 @@ describe.skipIf(!process.env.MONGODB_URI)(
         f.offer.eventId = fixture.event._id;
         f.reservation.eventId = fixture.event._id;
         f.reservation.seatId = `A${index + 2}`;
+        // Jeden aktywny wpis na e-mail i wydarzenie (unikalny indeks
+        // waitlist_active_email) — każda oferta ma własny adres.
+        f.offer.email = `delivered+oferta${index}@resend.dev`;
+        f.reservation.email = f.offer.email;
         return f;
       });
       await collection().insertMany(offers.map((f) => f.offer));

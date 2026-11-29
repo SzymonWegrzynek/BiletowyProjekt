@@ -113,6 +113,9 @@ export type Reservation = CreateReservationInput & {
   // Próba płatności z punktami powiązana z checkoutSessionId (brak, gdy
   // ostatnie „Zapłać” było bez punktów).
   checkoutAttemptId?: string;
+  // Etap IV: rezerwacja powstała z oferty listy oczekujących (karta B).
+  // Webhook Stripe po zapisie biletu oznacza ten wpis jako "done".
+  waitlistId?: string;
   code?: string;
   createdAt: Date;
 };
@@ -220,4 +223,50 @@ export type RateLimitWindow = {
   _id: string;
   count: number;
   expiresAt: Date;
+};
+
+// Etap IV — wpis na liście oczekujących (kolekcja `waitlist`).
+// waiting → offered → done | missed; waiting/offered → left. Statusy końcowe
+// (done, missed, left) już się nie zmieniają, z jednym wyjątkiem: missed →
+// done, gdy spóźniona płatność za ofertę dała bilet (invariant 2).
+export type WaitlistEntryStatus =
+  "waiting" | "offered" | "done" | "missed" | "left";
+
+// Stan maila z ofertą (karta C). Karta B zakłada go jako { status: "pending" }
+// razem z ofertą — to jest sygnał B → C (outbox w bazie). Resztę pól pisze C.
+export type WaitlistMailState = {
+  status: "pending" | "failed" | "sent" | "delivered" | "bounced";
+  messageId?: string;
+  operationId?: string;
+  requestBody?: string;
+  firstAttemptAt?: Date;
+  attempts?: number;
+  attemptToken?: string;
+  leaseUntil?: Date;
+  nextAttemptAt?: Date;
+  retryable?: boolean;
+  lastError?: string;
+  acceptedAt?: Date;
+  // Bounce jest przetwarzany ponownie, jeżeli B poprzednio zgłosił błąd.
+  bounceHandledAt?: Date;
+};
+
+export type WaitlistEntry = {
+  _id: ObjectId;
+  eventId: string;
+  // trim + małe litery (karta A) — unikalny indeks porównuje dokładnie.
+  email: string;
+  customerName: string;
+  status: WaitlistEntryStatus;
+  // Kolejność w kolejce: joinedAt, potem _id.
+  joinedAt: Date;
+  // Ustawia karta B przy ofercie. reservationId to string, jak w API.
+  seatId?: string;
+  reservationId?: string;
+  offerExpiresAt?: Date;
+  offeredAt?: Date;
+  mail?: WaitlistMailState;
+  // Kiedy wpis przeszedł w done / missed / left i dlaczego missed.
+  closedAt?: Date;
+  missedReason?: "expired" | "bounced";
 };

@@ -1,11 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { ObjectId } from "mongodb";
-import { getDb, eventsCollection, reservationsCollection } from "../db.ts";
+import {
+  eventsCollection,
+  reservationsCollection,
+  waitlistCollection,
+} from "../db.ts";
 import { waitlistIdSchema } from "../waitlist.ts";
 import {
   buildOfferEmail,
   offerMailKey,
-  type WaitlistOffer,
   type OfferMailState,
 } from "./offer-mail.ts";
 import {
@@ -15,9 +18,8 @@ import {
   ResendSendError,
 } from "./resend.ts";
 
-export function waitlistOffersCollection() {
-  return getDb().collection<WaitlistOffer>("waitlist");
-}
+// Ta sama kolekcja co waitlistCollection() z lib/db.ts (stara nazwa zostaje).
+export const waitlistOffersCollection = waitlistCollection;
 export type OfferMailResult =
   "sent" | "skipped" | "wait" | "failed" | "blocked" | "already-sent";
 const RETRY_WINDOW_MS = 23 * 60 * 60 * 1000;

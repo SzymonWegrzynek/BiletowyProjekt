@@ -8,7 +8,8 @@ System rezerwacji biletów do teatru. Klient wybiera spektakl i miejsce, rezerwu
 
 - **Etap I** (zrobiony): rezerwacja, wygasanie, zakup bez płatności (`/purchase`), limit 429.
 - **Etap II** (zrobiony): płatności Stripe — cena, sesja Checkout, webhook, status rezerwacji.
-- **Etap III** (teraz): punkty lojalnościowe Voucherify — saldo, płatność częściowo punktami, nagroda za zakup, mail z biletem (Resend).
+- **Etap III** (zrobiony): punkty lojalnościowe Voucherify — saldo, płatność częściowo punktami, nagroda za zakup, mail z biletem (Resend).
+- **Etap IV** (teraz): lista oczekujących na wyprzedane wydarzenie — zapis, oferta miejsca dla pierwszej osoby, mail z ofertą (Resend), webhook Resenda.
 
 Projekt szkolny z przedmiotu Projektowanie i Architektura Systemów. Ocena opiera się na poprawności (reliability): transakcje, unikalne indeksy, warunkowe update'y, idempotencja.
 
@@ -54,7 +55,12 @@ lib/errors.ts             # kody błędów i helper apiError()
 lib/reservation.ts        # reguły ważności rezerwacji
 lib/stripe.ts             # klient Stripe (timeout), APP_URL, mapowanie awarii → 503
 lib/stubs.ts              # zaślepki danych, do usunięcia po podpięciu bazy
+lib/waitlist.ts           # Etap IV: schematy kontraktu listy (Zod), plan miejsc
+lib/waitlist-queue.ts     # Etap IV: karta B — oferty, wyzwalacze, wypisanie (Szymon)
+lib/server/send-offer-mail.ts  # Etap IV: karta C — mail z ofertą (Olek)
+lib/server/resend-webhook.ts   # Etap IV: karta C — podpis i obsługa webhooka Resenda (Olek)
 scripts/setup-db.ts       # indeksy + seed
+scripts/waitlist-pending.ts    # pnpm waitlist:pending [--finish]
 tests/                    # testy API
 ```
 
@@ -112,6 +118,67 @@ Reguły:
 
 Błędy checkoutu z punktami: `400 VALIDATION_ERROR` (zła liczba, ponad połowę ceny), `409 INSUFFICIENT_POINTS` (za małe saldo w Voucherify), `503 LOYALTY_UNAVAILABLE` + `Retry-After` (Voucherify nie potwierdził salda — płatność nie rusza na zgadywanych danych).
 
+### Etap IV — lista oczekujących (kontrakt wewnętrzny)
+
+Etap IV znów tylko **dodaje**. Ścieżki i pola z PDF-a — bez zmian nazw.
+
+| Endpoint                        | Body                      | Odpowiedź                                                                                     |
+| ------------------------------- | ------------------------- | --------------------------------------------------------------------------------------------- |
+| `GET /api/events`               | —                         | jak wyżej + wydarzenie `waitlist-test` z **dokładnie dwoma** miejscami (`seats: ["A1","A2"]`) |
+| `GET /api/events/:id`           | —                         | jak wyżej + `soldOut: true`, gdy każde miejsce z planu jest kupione albo ma ważną rezerwację  |
+| `POST /api/events/:id/waitlist` | `{ email, customerName }` | `201 { waitlistId, position }`; ponowny zapis aktywnego e-maila → `200` z tym samym wpisem    |
+| `GET /api/waitlist/:id`         | —                         | `200 { status, position, reservationId?, offerExpiresAt? }`, `Cache-Control: no-store`        |
+| `DELETE /api/waitlist/:id`      | —                         | `200 { status, position }` — wypisanie; ponowne DELETE → ta sama odpowiedź                    |
+
+- `status`: `waiting` (czeka), `offered` (ma rezerwację), `done` (kupił bilet), `missed` (nie zapłacił na czas albo mail nie doszedł), `left` (wypisał się).
+- `position`: dla `waiting` liczba osób `waiting` przed klientem + 1 (kolejność `joinedAt`, potem `_id`); dla pozostałych statusów `0`. Liczy ją `waitlistPosition()` z `lib/waitlist-queue.ts` — A i B liczą tak samo.
+- `reservationId` przy `offered` i `done`, `offerExpiresAt` (ISO) przy `offered`. Bez e-maila i imienia w odpowiedzi.
+- Odmowy: `400 VALIDATION_ERROR`, `404 NOT_FOUND` (brak wydarzenia / wpisu / złe id), `409 NOT_SOLD_OUT` (zapis na niewyprzedane wydarzenie), `429 RATE_LIMITED` (zapisy z 1 IP).
+- Oferta to **zwykła rezerwacja z Etapu I** (`held`, `expiresAt` z `RESERVATION_TTL_MINUTES`; na Vercelu w trybie testowym `2`). Link w mailu: `${APP_URL}/rezerwacja/<reservationId>` — płatność jak w Etapach II–III, z punktami albo bez.
+- E-mail na liście: `trim` + małe litery (jak `loyaltyEmailSchema`).
+
+Kolekcja `waitlist` (typ `WaitlistEntry` w `lib/schemas.ts`):
+
+```ts
+type WaitlistEntry = {
+  _id: ObjectId; // waitlistId
+  eventId: string;
+  email: string; // trim + małe litery
+  customerName: string;
+  status: "waiting" | "offered" | "done" | "missed" | "left";
+  joinedAt: Date;
+  seatId?: string; // ustawia karta B przy ofercie
+  reservationId?: string; // ustawia karta B przy ofercie
+  offerExpiresAt?: Date; // = reservation.expiresAt
+  offeredAt?: Date;
+  mail?: {
+    status: "pending" | "failed" | "sent" | "delivered" | "bounced";
+    messageId?: string; /* … stan wysyłki karty C */
+  };
+  closedAt?: Date; // przejście w done / missed / left
+  missedReason?: "expired" | "bounced";
+};
+```
+
+Kto co pisze:
+
+| Przejście                          | Kto                   | Funkcja                                                              |
+| ---------------------------------- | --------------------- | -------------------------------------------------------------------- |
+| nowy wpis `waiting`                | A (Paweł)             | `POST /api/events/:id/waitlist` — `insertOne`, E11000 = ten sam wpis |
+| `waiting` → `offered` + rezerwacja | B (Szymon)            | `advanceWaitlist(eventId)` (w środku `giveSeatToNext`)               |
+| `offered` → `missed` (czas)        | B                     | `advanceWaitlist` — przeterminowana oferta                           |
+| `offered` → `missed` (bounce)      | C (Olek) woła B       | `markOfferMissed(waitlistId)`                                        |
+| `offered` / `missed` → `done`      | webhook Stripe woła B | `markOfferPaid(reservationId)`                                       |
+| `waiting` / `offered` → `left`     | A woła B              | `leaveWaitlist(waitlistId)` — także zwolnienie oferty                |
+| `mail.*`                           | C                     | `sendOfferMail` / `sendPendingOfferMails`, webhook Resenda           |
+
+Sygnały między kartami:
+
+- **B → C (ktoś dostał miejsce):** oferta powstaje z `mail: { status: "pending" }` w tej samej transakcji co rezerwacja (outbox w bazie). `advanceWaitlist` po każdej ofercie woła `sendPendingOfferMails(eventId)`; ten sam wpis w kolejnych wyzwalaczach dokańcza wysyłkę, która się nie udała. Klucz idempotencji Resenda: `offer-<waitlistId>-<reservationId>`.
+- **C → B (mail nie doszedł):** `POST /api/webhooks/resend` (`email.bounced`, podpis Svix, `RESEND_WEBHOOK_SECRET`) → oferta po `mail.messageId` → `markOfferMissed(waitlistId)`: tylko `offered` z nieopłaconą rezerwacją; w jednej transakcji wpis → `missed`, rezerwacja usunięta, miejsce dla następnej osoby. Drugi raz → `"unchanged"`, opłacona → `"paid"` (bilet zostaje).
+
+Wyzwalacze (bez crona — Vercel Cron na darmowym planie działa raz dziennie): `advanceWaitlistQuietly(eventId)` wołają `GET /api/events/:id` (przed liczeniem `takenSeats`), `POST /api/reservations`, webhook Stripe (spóźniona płatność ze zwrotem) oraz endpointy karty A (`POST` zapis, `GET` i `DELETE /api/waitlist/:id`). Webhook Resenda woła `markOfferMissed` + `sendPendingOfferMails`. Bez aktywnych wpisów to jedno zapytanie; najwyżej 3 oferty / maile na żądanie (`QUEUE_STEP_LIMIT`); błąd tylko w logach, odpowiedź bez zmian. Ręcznie: `pnpm waitlist:pending [--finish]`.
+
 ### Błędy
 
 Format: `{ "error": "komunikat po polsku", "code": "KOD" }`
@@ -127,6 +194,7 @@ Format: `{ "error": "komunikat po polsku", "code": "KOD" }`
 | 503    | `PAYMENT_UNAVAILABLE` | Stripe nie odpowiada / brak konfiguracji płatności |
 | 409    | `INSUFFICIENT_POINTS` | checkout: za mało punktów na karcie (Etap III)     |
 | 503    | `LOYALTY_UNAVAILABLE` | Voucherify nie odpowiada / brak konfiguracji       |
+| 409    | `NOT_SOLD_OUT`        | zapis na listę niewyprzedanego wydarzenia (Et. IV) |
 
 Przy 429 i 503 dodajemy nagłówek `Retry-After` (sekundy).
 
@@ -145,6 +213,10 @@ Każdy błąd zwracaj przez `apiError()` z `lib/errors.ts`. Nigdy nie zwracaj 50
 
 9. Punkty wydane na próbę płatności kończą się **biletem albo zwrotem punktów** — nigdy nic. Punkty wracają tylko z próby, której sesji nie da się już opłacić; spóźniona płatność próby z oddanymi punktami → zwrot pieniędzy (`points_returned`).
 10. Każda zmiana salda w Voucherify (bonus, potrącenie, nagroda, zwrot) to operacja w `loyaltyOperations` ze stałym id, wykonywana najwyżej raz.
+
+11. Zwolnione miejsce na wydarzeniu z niepustą kolejką (`waiting`) należy do **pierwszej osoby z kolejki** — zwykła rezerwacja dostaje 409 `SEAT_TAKEN`. Bez kolejki — jak w Etapie I.
+12. Jedna osoba z kolejki ma najwyżej jedną ofertę; jedno miejsce — najwyżej jednego właściciela (invariant 1 obejmuje oferty, bo oferta to zwykła rezerwacja). Zwolnienie miejsca i nowa oferta to jedna transakcja.
+13. Opłacona oferta daje bilet albo zwrot, jak każda rezerwacja (invarianty 2 i 8): po przejęciu miejsca przez następną osobę spóźniona płatność → zwrot (`reservation_gone`) i zwrot punktów.
 
 **Invariantów pilnuje baza, nie `if`-y.** Nigdy nie pisz wzorca „najpierw `findOne`, potem `insertOne`/`updateOne`” dla operacji, które mogą się ścigać.
 
@@ -190,6 +262,8 @@ reservations.createIndex(
   { unique: true, partialFilterExpression: { code: { $exists: true } } },
 );
 ```
+
+Etap IV (`waitlist`): unikalny częściowy `{ eventId, email }` dla `status ∈ { waiting, offered }` (ponowny zapis = ten sam wpis), `{ eventId, status, joinedAt, _id }` (kolejka i pozycja), `{ reservationId }` i `{ "mail.messageId" }` (częściowe).
 
 Definicje są w `ensureIndexes()` w `lib/db.ts` — wołają je `pnpm db:setup` i testy. Nie twórz indeksów w innym miejscu.
 
@@ -280,6 +354,14 @@ Ponowny zakup tej samej rezerwacji **zwraca ten sam kod**, nie tworzy drugiego b
 - Mail z biletem (karta C, `lib/server/send-ticket-confirmation.ts`): webhook wysyła go po zapisie biletu i nagrody; ponowiony webhook nie wysyła drugi raz (stan `confirmationEmail` przy rezerwacji). Błąd poczty nie psuje zakupu. Bez `RESEND_API_KEY` wysyłka jest pomijana.
 - Wygaszenie sesji: `expireCheckoutSessionQuietly()` zwraca `true` tylko przy potwierdzonym `expired` — tylko wtedy wolno oddać punkty.
 
+### Kolejka (Etap IV, `lib/waitlist-queue.ts`)
+
+- `advanceWaitlist(eventId)`: (1) przeterminowane oferty → `missed` (opłacone → `done`); (2) dla każdego wolnego miejsca z planu (`eventSeats`) transakcja: `findOneAndDelete` wygasłej `held` (jej wpis `offered` → `missed`) → `findOneAndUpdate` pierwszej `waiting` (sort `joinedAt, _id`) → `offered` → `insertOne` rezerwacji z `waitlistId`; E11000 = miejsce ma ktoś inny (transakcja się wycofuje), pusta kolejka = wycofanie (wygasła `held` zostaje, spóźniona płatność dostanie bilet); (3) `sendPendingOfferMails`.
+- Równoległe wyzwalacze: dwie transakcje na tym samym wpisie albo miejscu kończą się konfliktem zapisu, `withTransaction` ponawia, a ponowienie widzi już nowy stan — jedna oferta, jeden właściciel.
+- `POST /api/reservations`: najpierw `advanceWaitlistQuietly(eventId)`, a w transakcji rezerwacji odczyt `waitlist` (`waiting` na tym wydarzeniu) → 409. Zapis na listę jest możliwy tylko na wyprzedanym wydarzeniu, więc gdy jest wolne miejsce, nikt równolegle nie dopisze się do kolejki.
+- Webhook Stripe: po zapisie biletu z `waitlistId` → `markOfferPaid` (także w gałęzi ponowienia tej samej sesji). Błąd → 500 i ponowienie.
+- Stanu wpisów `offered` / `missed` / `done` nie pisz nigdzie poza `lib/waitlist-queue.ts`; `mail.*` pisze tylko karta C.
+
 ### Walidacja
 
 Każdy `POST` zaczyna się od `schema.safeParse(body)`. Schematy i typy są w `lib/schemas.ts`; typy wyprowadzamy przez `z.infer`, nie piszemy ich ręcznie drugi raz.
@@ -344,6 +426,7 @@ Do czasu podpięcia bazy front pracuje na zaślepkach z `lib/stubs.ts`: spektakl
 - Obowiązkowe scenariusze: ścieżka główna, 409 przy zajętym miejscu, 400/404, 410 po wygaśnięciu, podwójny zakup = ten sam kod, podwójna identyczna rezerwacja = ta sama rezerwacja, 20 równoległych rezerwacji jednego miejsca od różnych klientów = dokładnie 1 sukces.
 - Do testów wygaśnięcia ustaw krótki `RESERVATION_TTL_MINUTES` lub manipuluj `expiresAt` w bazie — nie czekaj w teście 2 minut.
 - Etap II: Stripe w testach **zawsze mockowany** (`vi.mock("@/lib/stripe")`), bez prawdziwych zapytań. Podpisy webhooka przez `stripe.webhooks.generateTestHeaderString`. Obowiązkowo: `price` / `amount`, `/checkout` (200 / 404 / 409 / 410 / 503), kwota sesji = `amount`, `GET` dla `held` / `paid` / `expired` / 404, webhook: zły podpis 400, ten sam webhook 10× = jeden kod, płatność po wygaśnięciu = bilet albo zwrot, druga sesja = zwrot (`tests/webhook.test.ts`).
+- Etap IV: Resend w testach **zawsze mockowany** (`vi.stubGlobal("fetch", …)`, bez `RESEND_API_KEY` maile czekają jako `pending`). Kolejkę na start można zasilić zapisem do `waitlist` (zaślepka karty A). Obowiązkowo (`tests/waitlist-queue.test.ts`): zwolnienie → oferta dla pierwszej, brak zapłaty → następna, pusta kolejka → miejsce wraca do puli, zapłata → `done`, spóźniona płatność po przejęciu → zwrot, bounce → następna, wypisanie w trakcie oferty, 10 równoległych wyzwalaczy → jedna oferta, zwykła rezerwacja przy niepustej kolejce → 409.
 - Limit: zalew rezerwacji z jednego IP = 429 z `Retry-After`, a inny IP rezerwuje normalnie. Testy wołają handlery bez IP, więc dzielą jeden licznik — `vitest.config.mts` podnosi `RESERVATION_RATE_LIMIT`. Test limitu ustawia niski limit przez `vi.stubEnv` i własne IP w `x-forwarded-for`.
 
 ## Git
@@ -363,6 +446,8 @@ Do czasu podpięcia bazy front pracuje na zaślepkach z `lib/stubs.ts`: spektakl
 - ❌ Oznaczać rezerwację jako opłaconą gdziekolwiek poza webhookiem (i starym `/purchase`)
 - ❌ Brać kwotę płatności z requestu albo z frontu
 - ❌ Używać kluczy `sk_live_…` lub wystawiać klucz Stripe do przeglądarki
-- ❌ Dodawać funkcji spoza Etapu III (kolejki itp.) bez prośby
+- ❌ Dodawać funkcji spoza Etapu IV bez prośby
+- ❌ Oddawać zwolnione miejsce zwykłej rezerwacji, gdy ktoś czeka na liście tego wydarzenia
+- ❌ Polegać na cronie przy przesuwaniu kolejki — tylko wyzwalacze w żądaniach (`advanceWaitlistQuietly`)
 - ❌ Brać liczbę punktów albo saldo z frontu jako prawdę — saldo sprawdza Voucherify, punkty bilet bierze z próby w bazie
 - ❌ Oddawać punkty z próby, której sesji Stripe nie wygasił (mogła zostać opłacona)

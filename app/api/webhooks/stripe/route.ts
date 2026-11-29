@@ -23,6 +23,7 @@ import {
   type RefundReason,
 } from "@/lib/stripe";
 import { generateTicketCode } from "@/lib/ticket";
+import { advanceWaitlistQuietly, markOfferPaid } from "@/lib/waitlist-queue";
 
 const DUPLICATE_KEY = 11000;
 const MAX_CODE_ATTEMPTS = 3;
@@ -162,9 +163,12 @@ async function handlePaidSession(
             ...reward,
           },
         },
-        { returnDocument: "after", projection: { _id: 1 } },
+        { returnDocument: "after", projection: { _id: 1, waitlistId: 1 } },
       );
       if (updated) {
+        // Etap IV: opłacona oferta z listy → wpis "done". Błąd → 500 i
+        // ponowienie, które trafi do gałęzi „ta sama sesja” niżej.
+        if (updated.waitlistId) await markOfferPaid(reservationId);
         // Bilet już jest. Punkty dopisujemy po nim — awaria Voucherify
         // zostawia nagrodę "pending", ale nie zabiera biletu.
         await awardPurchasePoints(_id);
@@ -185,12 +189,21 @@ async function handlePaidSession(
   // Status "purchased" nie wraca do "held", więc tu nie ma wyścigu.
   const existing = await reservations.findOne(
     { _id },
-    { projection: { status: 1, paidSessionId: 1, pointsReleasedAt: 1 } },
+    {
+      projection: {
+        eventId: 1,
+        status: 1,
+        paidSessionId: 1,
+        pointsReleasedAt: 1,
+        waitlistId: 1,
+      },
+    },
   );
 
   // Ta sama sesja drugi raz (ponowienie Stripe'a) — bilet już jest.
   if (existing?.status === "purchased") {
     if (existing.paidSessionId === session.id) {
+      if (existing.waitlistId) await markOfferPaid(reservationId);
       // Ponowienie — przy okazji dokańczamy nagrodę, jeśli poprzednio
       // Voucherify nie odpowiedział (operacja wykona się najwyżej raz).
       await awardPurchasePoints(_id);
@@ -228,6 +241,8 @@ async function handlePaidSession(
     await returnAttemptPoints(attemptId, "points_released", {
       allowPaid: true,
     });
+    // Wygasła rezerwacja tego miejsca może teraz trafić do kolejki.
+    await advanceWaitlistQuietly(existing.eventId);
     return;
   }
 
