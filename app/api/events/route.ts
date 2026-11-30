@@ -8,7 +8,15 @@ export async function GET() {
     .find(
       {},
       {
-        projection: { _id: 1, title: 1, date: 1, time: 1, stage: 1, price: 1 },
+        projection: {
+          _id: 1,
+          title: 1,
+          date: 1,
+          time: 1,
+          stage: 1,
+          price: 1,
+          seats: 1,
+        },
       },
     )
     .sort({ date: 1, time: 1 })

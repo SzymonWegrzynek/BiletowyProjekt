@@ -5,6 +5,7 @@ import { SeatMap } from "@/components/SeatMap";
 import { eventsCollection, reservationsCollection } from "@/lib/db";
 import { activeReservationFilter } from "@/lib/reservation";
 import { eventSeats } from "@/lib/waitlist";
+import { advanceWaitlistQuietly } from "@/lib/waitlist-queue";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = {
@@ -33,6 +34,7 @@ export default async function EventDetailsPage({
 
   if (!event) notFound();
 
+  await advanceWaitlistQuietly(id);
   const now = new Date();
   const takenSeats = await reservationsCollection()
     .find(

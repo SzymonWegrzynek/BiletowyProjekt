@@ -1,14 +1,5 @@
-import {
-  SEED_EVENTS as EVENTS,
-  createSeedReservations,
-} from "../lib/seed-data.ts";
-import {
-  ensureIndexes,
-  eventsCollection,
-  getClient,
-  getDb,
-  reservationsCollection,
-} from "../lib/db.ts";
+import { seedDatabase } from "../lib/seed-db.ts";
+import { ensureIndexes, getClient } from "../lib/db.ts";
 
 async function setupDatabase() {
   const databaseName = process.env.MONGODB_DB ?? process.env.MONGODB_DB_TEST;
@@ -19,20 +10,11 @@ async function setupDatabase() {
   }
 
   try {
-    const database = getDb();
     console.info(`Przygotowuję bazę: ${databaseName}`);
-    await database.collection("reservations").deleteMany({});
-    await database.collection("events").deleteMany({});
-
     await ensureIndexes();
-    await eventsCollection().insertMany(EVENTS);
-
-    const now = new Date();
-    const reservations = createSeedReservations(now);
-    await reservationsCollection().insertMany(reservations);
-
+    await seedDatabase();
     console.info(
-      `Gotowe: ${EVENTS.length} spektakle, ${reservations.length} kupionych miejsc, indeksy reservations.`,
+      "Gotowe: uzupełniono brakujące dane przykładowe i indeksy. Istniejące dane zachowano.",
     );
   } finally {
     await getClient().close();

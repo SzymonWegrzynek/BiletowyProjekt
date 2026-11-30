@@ -10,6 +10,7 @@ import { clientIp, takeReservationSlot } from "@/lib/rate-limit";
 import { reservationExpiresAt } from "@/lib/reservation";
 import { createReservationSchema, type Reservation } from "@/lib/schemas";
 import { advanceWaitlistQuietly } from "@/lib/waitlist-queue";
+import { eventSeats } from "@/lib/waitlist";
 
 const DUPLICATE_KEY = 11000;
 
@@ -37,9 +38,15 @@ export async function POST(request: Request) {
   const { eventId, seatId } = parsed.data;
   const event = await eventsCollection().findOne(
     { _id: eventId },
-    { projection: { _id: 1, price: 1 } },
+    { projection: { _id: 1, price: 1, seats: 1 } },
   );
   if (!event) return apiError("NOT_FOUND", "Nie ma takiego spektaklu");
+  if (!eventSeats(event).includes(seatId)) {
+    return apiError(
+      "VALIDATION_ERROR",
+      "Nie ma takiego miejsca na tym spektaklu",
+    );
+  }
   // Spektakle sprzed migracji cen mogą nie mieć price — rezerwacja działa,
   // a „Zapłać” odpowie 503, dopóki seed nie doda ceny.
   const amount = Number.isInteger(event.price) ? event.price : undefined;

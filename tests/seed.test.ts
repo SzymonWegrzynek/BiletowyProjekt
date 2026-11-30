@@ -10,6 +10,7 @@ describe("ceny danych przykładowych", () => {
       ["dziady", 6000],
       ["wesele", 6000],
       ["kordian", 4500],
+      ["waitlist-test", 4500],
     ]);
     for (const event of SEED_EVENTS)
       expect(eventSchema.safeParse(event).success).toBe(true);

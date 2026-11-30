@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { ObjectId } from "mongodb";
+import { Collection, ObjectId } from "mongodb";
 import Stripe from "stripe";
 import {
   afterAll,
@@ -616,13 +616,25 @@ describe.skipIf(!process.env.MONGODB_URI)(
     it("błąd kolejki nie psuje odczytu widowni ani rezerwacji", async () => {
       const { eventId } = await soldOutEvent();
       await join(eventId, "ola");
-      // Uszkodzony plan miejsc → advanceWaitlist rzuca; odczyt odpowiada.
-      await eventsCollection().updateOne(
-        { _id: eventId },
-        { $set: { seats: ["A1", "A1"] } },
-      );
+      // Awaria odczytu kolejki, bez uszkadzania planu używanego także przez API A.
+      const failure = vi.spyOn(Collection.prototype, "countDocuments");
+      failure.mockRejectedValueOnce(new Error("Awaria kolejki"));
       expect(await takenSeats(eventId)).toEqual(["A1", "A2"]);
       expect(console.error).toHaveBeenCalled();
+      failure.mockRejectedValueOnce(new Error("Awaria kolejki"));
+      const response = await createReservation(
+        new Request("http://test/api/reservations", {
+          method: "POST",
+          body: JSON.stringify({
+            eventId,
+            seatId: "A1",
+            customerName: "Inny widz",
+            email: "other@example.com",
+          }),
+        }),
+      );
+      expect(response.status).toBe(409);
+      expect((await response.json()).code).toBe("SEAT_TAKEN");
     });
   },
 );

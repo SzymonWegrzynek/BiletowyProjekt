@@ -24,4 +24,13 @@ export const SEED_EVENTS: Event[] = [
     stage: "Scena Kameralna",
     price: 4500,
   },
+  {
+    _id: "waitlist-test",
+    title: "Lista oczekujących — próba dwóch miejsc",
+    date: "2026-12-15",
+    time: "19:00",
+    stage: "Scena Kameralna",
+    price: 4500,
+    seats: ["A1", "A2"],
+  },
 ];

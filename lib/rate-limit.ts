@@ -69,3 +69,10 @@ export function takeReservationSlot(
 export function takeLoyaltySlot(ip: string, now: Date): Promise<number | null> {
   return takeSlot("loyalty", ip, getLoyaltyRateLimit(), now);
 }
+
+export function takeWaitlistSlot(
+  ip: string,
+  now: Date,
+): Promise<number | null> {
+  return takeSlot("waitlist", ip, readLimit("WAITLIST_RATE_LIMIT", 30), now);
+}

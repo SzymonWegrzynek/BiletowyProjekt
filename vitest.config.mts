@@ -30,7 +30,10 @@ export default defineConfig({
     // tests/loyalty-limit.test.ts).
     env: {
       MONGODB_DB: testDb,
+      // Lokalne klucze służą ręcznym próbom. Testy nie wysyłają prawdziwych maili.
+      RESEND_API_KEY: "",
       RESERVATION_RATE_LIMIT: "100000",
+      WAITLIST_RATE_LIMIT: "100000",
       LOYALTY_RATE_LIMIT: "100000",
       LOYALTY_BALANCE_CACHE_SECONDS: "0",
     },
