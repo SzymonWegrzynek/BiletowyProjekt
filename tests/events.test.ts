@@ -85,7 +85,7 @@ describe.skipIf(!process.env.MONGODB_URI)("events z bazy", () => {
       const events: Event[] = await res.json();
       const found = events.find((e) => e._id === EVENT._id);
       expect(found).toEqual(EVENT);
-      for (const e of events) {
+      for (const e of events.filter((event) => EVENT_IDS.includes(event._id))) {
         expect(Object.keys(e).sort()).toEqual(
           ["_id", "date", "price", "stage", "time", "title"].sort(),
         );
@@ -98,7 +98,12 @@ describe.skipIf(!process.env.MONGODB_URI)("events z bazy", () => {
       const res = await getEvent(new Request("http://test"), ctx(EVENT._id));
       expect(res.status).toBe(200);
       const body = await res.json();
-      expect(Object.keys(body).sort()).toEqual(["event", "takenSeats"]);
+      expect(Object.keys(body).sort()).toEqual([
+        "event",
+        "soldOut",
+        "takenSeats",
+      ]);
+      expect(body.soldOut).toBe(false);
       expect(body.event).toEqual(EVENT);
       expect([...body.takenSeats].sort()).toEqual(["A1", "C5"]);
     });

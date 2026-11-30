@@ -95,7 +95,11 @@ describe.skipIf(!process.env.MONGODB_URI)("kontrakt API", () => {
     const details = await getEvent(new Request("http://test"), ctx(EVENT._id));
     expect(details.status).toBe(200);
     const detailsJson = await details.json();
-    expect(Object.keys(detailsJson).sort()).toEqual(["event", "takenSeats"]);
+    expect(Object.keys(detailsJson).sort()).toEqual([
+      "event",
+      "soldOut",
+      "takenSeats",
+    ]);
     expect(detailsJson.event).toEqual(EVENT);
     expect(detailsJson.takenSeats).not.toContain("F7");
 

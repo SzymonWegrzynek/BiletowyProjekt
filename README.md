@@ -477,15 +477,21 @@ Webhook Resenda jest podpisany jak webhook Stripe'a (Svix: nagłówki `svix-id`,
 
 ## Kolejka i oferty miejsc (Etap IV — część Olka)
 
-Frontend kolejki czeka na endpointy A; moduły poczty są podłączone do backendu B.
+Frontend kolejki korzysta z endpointów zapisu, odczytu i wypisania z listy;
+moduły poczty są podłączone do backendu B. `waitlist-test` w seedzie ma dwa miejsca,
+a API zwraca plan i `soldOut`. Rezerwacja miejsca spoza planu daje 400.
+Seed uzupełnia brakujące dane bez czyszczenia kolekcji i nadpisywania biletów.
 Podgląd lokalny: `/dev/kolejka` (tylko development), podgląd maila:
 `pnpm email:offer:preview`. [Opis integracji i pozostałych zależności](docs/waitlist-frontend-mail.md).
 `POST /api/webhooks/resend` weryfikuje podpis Svix i woła `markOfferMissed`
 z backendu B (`lib/waitlist-queue.ts`); następnie wysyła zaległe oferty.
 Wysyłkę i ponowienia uruchamia też `advanceWaitlist`.
 `tests/resend-queue-integration.test.ts` sprawdza route, prawdziwe transakcje B
-i outbox C na izolowanej bazie, z mockiem HTTP Resenda. Nie wykonano jeszcze
-rzeczywistej wysyłki oferty — wymaga klucza, sekretu webhooka i `APP_URL`.
+i outbox C na izolowanej bazie, z mockiem HTTP Resenda. `waitlist-api.test.ts`
+sprawdza API A, a `waitlist-payment-integration.test.ts` pełne przejście od zapisu
+do biletu oraz zwrot po przejęciu oferty, z mockami Stripe i Voucherify.
+Rzeczywista wysyłka oferty na `delivered@resend.dev` została potwierdzona;
+próba publicznego webhooka wymaga skonfigurowanego endpointu Resend.
 
 ### Zagrożenia Etapu IV — Resend
 

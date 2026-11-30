@@ -2,6 +2,7 @@ import { eventsCollection, reservationsCollection } from "@/lib/db";
 import { apiError } from "@/lib/errors";
 import { activeReservationFilter } from "@/lib/reservation";
 import { advanceWaitlistQuietly } from "@/lib/waitlist-queue";
+import { eventSeats } from "@/lib/waitlist";
 
 export async function GET(
   _request: Request,
@@ -12,7 +13,17 @@ export async function GET(
 
   const event = await eventsCollection().findOne(
     { _id: id },
-    { projection: { _id: 1, title: 1, date: 1, time: 1, stage: 1, price: 1 } },
+    {
+      projection: {
+        _id: 1,
+        title: 1,
+        date: 1,
+        time: 1,
+        stage: 1,
+        price: 1,
+        seats: 1,
+      },
+    },
   );
   if (!event) return apiError("NOT_FOUND", "Nie ma takiego spektaklu");
 
@@ -29,5 +40,13 @@ export async function GET(
     )
     .toArray();
 
-  return Response.json({ event, takenSeats: taken.map((r) => r.seatId) });
+  const takenSeats = taken.map((r) => r.seatId);
+  return Response.json(
+    {
+      event,
+      takenSeats,
+      soldOut: eventSeats(event).every((seat) => takenSeats.includes(seat)),
+    },
+    { headers: { "Cache-Control": "no-store" } },
+  );
 }

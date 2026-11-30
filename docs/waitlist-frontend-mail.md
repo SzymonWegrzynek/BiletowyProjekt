@@ -2,8 +2,10 @@
 
 Stan 29.11.2026: poczta C jest podłączona do backendu B Szymona.
 `POST /api/webhooks/resend` używa rzeczywistego `markOfferMissed`, a wyzwalacze B
-wysyłają i ponawiają maile. Frontend nadal czeka na endpointy A Pawła oraz seed
-`waitlist-test`. Próby z rzeczywistym Resend wymagają konfiguracji usługi.
+wysyłają i ponawiają maile. Dodano również zależności frontendu z zakresu A:
+endpointy zapisu, odczytu i wypisania, plan miejsc, `soldOut` oraz idempotentny
+seed `waitlist-test`. Rzeczywista wysyłka na `delivered@resend.dev` została
+potwierdzona; publiczny callback Resenda wymaga konfiguracji środowiska.
 
 ## Co można sprawdzić teraz
 
@@ -27,7 +29,7 @@ Podgląd maila powstaje w `artifacts/offer-email-preview.html` i `.txt`, bez baz
 kluczy i wysyłki. Faktyczny frontend to `SeatMap`, `WaitlistForm`,
 `WaitlistStatus` i `/kolejka/[id]`; używa ścieżek API z kontraktu.
 
-## Granica integracji z A (Paweł)
+## API kolejki (zależności A)
 
 | Operacja                        | Oczekiwany kontrakt frontendu                                                                                                        |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
@@ -42,10 +44,17 @@ UTC. `NOT_SOLD_OUT` przy zapisie wraca do wyboru miejsca, 404 zapisu pokazuje
 „Nie ma takiego zapisu”. Imię/e-mail są walidowane przy polach przed wysyłką;
 inne błędy serwera pokazuje formularz.
 
-Podstawowy kontrakt GET kolejki nie zawiera `seatId`. Front przyjmuje je jako
-opcjonalne rozszerzenie; jeśli go nie ma, kieruje po szczegóły miejsca do
-rezerwacji. Aby pokazać numer miejsca już na stronie kolejki, backend musi
-dodać to pole do odpowiedzi. Nie wolno brać miejsca z danych formularza.
+GET kolejki zwraca `seatId` przy ofercie, pobrany z dokumentu kolejki.
+POST normalizuje e-mail, a unikalny indeks aktywnych zapisów chroni przed
+duplikatami. Ponowienie zapisu z już nadaną ofertą zwraca to samo id i pozycję 0.
+Po `left`, `missed` lub `done` możliwy jest nowy zapis na wyprzedane wydarzenie.
+DELETE opłaconej oferty zwraca 409 i zachowuje bilet; pozostałe zakończone stany
+są idempotentne. Odczyt kolejki ma `Cache-Control: no-store`, bez danych osobowych.
+Limit `WAITLIST_RATE_LIMIT` działa osobno od rezerwacji i salda (domyślnie 30/10 s).
+
+Seed nie czyści kolekcji: `$setOnInsert` uzupełnia tylko brakujące dane.
+`waitlist-test` ma dwa wolne miejsca A1/A2 i cenę 45 zł. Do prób używaj osobnej
+bazy, np. `teatr-demo`; nie uruchamiaj seeda na wspólnej bazie bez uzgodnienia.
 
 Polling jest co 5 s po zakończeniu poprzedniego odczytu, z timeoutem 10 s.
 Nie nakłada zapytań; ignoruje odpowiedź GET zakończoną po wypisaniu. Przy awarii
@@ -73,7 +82,7 @@ miejsca w transakcjach, a **po ich zatwierdzeniu** wywołuje
 kolejno, po maksymalnie 5 s wysyłki każda. Błąd wysyłki zostawia zapis do
 ponowienia, nie cofa przydziału. Wyzwalacze są już podłączone do odczytu
 wydarzenia, rezerwacji i obsługi spóźnionej płatności w webhooku Stripe.
-Endpointy A muszą również wywoływać `advanceWaitlistQuietly(eventId)`.
+Endpointy A oraz strona widowni również wywołują `advanceWaitlistQuietly(eventId)`.
 
 ### Handler webhooka
 
@@ -129,7 +138,8 @@ konieczny także wtedy.
 
 ## Weryfikacja i pozostała praca
 
-Testy: `waitlist-frontend.test.ts`, `offer-email.test.ts`,
+Testy: `waitlist-api.test.ts`, `waitlist-payment-integration.test.ts`,
+`waitlist-frontend.test.ts`, `offer-email.test.ts`,
 `offer-mail-retry.test.ts`, `resend-offer-webhook.test.ts`,
 `resend-queue-integration.test.ts`. Obejmują treść i strefę
 czasową maila, 10 równoległych prób, timeout po przyjęciu wiadomości, niezmienność
@@ -139,16 +149,23 @@ kolejki i wysyłkę dla następnej osoby, wyzwalacze ponowień z zachowaniem klu
 i treści, wygaśnięcie przy stałym 403 lub braku webhooka oraz awarię poczty
 następnej osoby. MongoDB to izolowana baza testowa; HTTP Resenda jest mockowane.
 
-Do zamknięcia kart po integracji pozostało:
+API A sprawdzono z MongoDB: 20 równoległych zapisów, normalizacja, pozycje,
+ponowienia, wypisanie w wyścigu z ofertą, limit IP, walidacja planu i seed.
+Test integracyjny przechodzi przez zapis → ofertę → checkout z 0/1000 pkt →
+podpisany webhook Stripe → `done` i jeden kod biletu. Spóźniona płatność po
+przejęciu miejsca zwraca kartę i punkty bez naruszenia nowej oferty.
+Stripe, Voucherify i HTTP Resenda w testach automatycznych są mockowane.
 
-1. Backend A: endpointy, plan miejsc, `soldOut` i seed `waitlist-test`.
-2. Konfiguracja `RESEND_API_KEY`, `RESEND_FROM`, `APP_URL` i
+Do weryfikacji na środowisku zespołu pozostaje:
+
+1. Konfiguracja `RESEND_API_KEY`, `RESEND_FROM`, `APP_URL` i
    `RESEND_WEBHOOK_SECRET` w środowisku testowym i Vercelu. Adres webhooka:
    `${APP_URL}/api/webhooks/resend`, zdarzenia `email.sent`, `email.delivered`,
    `email.bounced`. Brak sekretu daje 503; niepoprawny podpis daje 400.
-3. Rzeczywiste testy `delivered+oferta@resend.dev` i
-   `bounced+oferta@resend.dev`, potwierdzenie wyniku w Resend oraz pełny scenariusz
-   następnej osoby i płatności z punktami. Dotychczas nie wysłano takiej wiadomości.
+2. Rzeczywisty `bounced+oferta@resend.dev` z callbackiem do publicznego endpointu,
+   potwierdzenie następnej oferty oraz płatność testowa kartą i punktami.
+   Próba `delivered@resend.dev` już potwierdziła przyjęcie pojedynczego maila,
+   poprawny link/termin i `already-sent` przy ponowieniu; nie potwierdza callbacku.
 
 Specyfikacje dostawców:
 [weryfikacja Svix](https://docs.svix.com/receiving/verifying-payloads/how-manual),

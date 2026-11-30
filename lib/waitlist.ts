@@ -5,7 +5,7 @@ import {
   seatIdSchema,
 } from "./schemas.ts";
 
-// Kontrakt z kart Etapu IV. Nie implementuje backendu A/B.
+// Wspólny kontrakt API i frontendu Etapu IV.
 export const waitlistIdSchema = reservationIdSchema;
 export const joinWaitlistSchema = createReservationSchema.pick({
   customerName: true,
@@ -14,7 +14,8 @@ export const joinWaitlistSchema = createReservationSchema.pick({
 export type JoinWaitlistInput = z.infer<typeof joinWaitlistSchema>;
 export const joinedWaitlistSchema = z.object({
   waitlistId: waitlistIdSchema,
-  position: z.number().int().positive(),
+  // Ponowiony POST może trafić na wpis, który już dostał ofertę.
+  position: z.number().int().nonnegative(),
 });
 export const waitlistStatusSchema = z.discriminatedUnion("status", [
   z.object({
