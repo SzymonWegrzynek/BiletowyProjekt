@@ -12,9 +12,10 @@ export const joinWaitlistSchema = createReservationSchema.pick({
   email: true,
 });
 export type JoinWaitlistInput = z.infer<typeof joinWaitlistSchema>;
+// position 0: ponowny zapis osoby, która ma już ofertę (status offered).
 export const joinedWaitlistSchema = z.object({
   waitlistId: waitlistIdSchema,
-  position: z.number().int().positive(),
+  position: z.number().int().nonnegative(),
 });
 export const waitlistStatusSchema = z.discriminatedUnion("status", [
   z.object({

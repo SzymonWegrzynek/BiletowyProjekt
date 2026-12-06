@@ -475,6 +475,25 @@ Webhook Resenda jest podpisany jak webhook Stripe'a (Svix: nagłówki `svix-id`,
 | Brak crona — nikt nie budzi serwera po wygaśnięciu               | Wyzwalacze w żądaniach (wyżej) + `pnpm waitlist:pending --finish`                                                               |
 | Mail z ofertą nie wyszedł w chwili oferty (awaria Resenda)       | Oferta powstaje z `mail.status: "pending"` (outbox); każdy kolejny wyzwalacz ponawia wysyłkę z tym samym kluczem idempotencji   |
 
+### Zagrożenia Etapu IV — lista oczekujących (karta A, Paweł)
+
+| Zagrożenie                                                        | Jak się bronimy                                                                                                                                                      |
+| ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Podwójne „Powiadom mnie” (po kolei, równolegle, wolna sieć)       | Unikalny częściowy indeks `{ eventId, email }` dla `waiting`/`offered`; `insertOne`, E11000 → `200` z tym samym `waitlistId`                                         |
+| „Jan@X.pl” i „ jan@x.pl ” jako dwie osoby                         | E-mail: `trim` + małe litery przed zapisem (jak w programie punktów)                                                                                                 |
+| Ponowny zapis po `left` / `missed` / `done`                       | Indeks nie obejmuje zamkniętych wpisów → nowy wpis na końcu kolejki                                                                                                  |
+| Zapis na wydarzenie z wolnym miejscem                             | `409 NOT_SOLD_OUT` (po przesunięciu kolejki), nic nie zapisane                                                                                                       |
+| Wypisanie w chwili nadawania oferty                               | `leaveWaitlist` (karta B): `left` albo zwolnienie oferty i oferta dla następnej w jednej transakcji — nigdy „zawieszone” miejsce                                     |
+| Wypisanie po opłaceniu oferty                                     | `409 ALREADY_PAID`, bilet zostaje                                                                                                                                    |
+| Zgadywanie cudzych `waitlistId`, wyciek danych                    | `waitlistId` = ObjectId; złe / obce id → 404; odpowiedzi bez e-maila i imienia, `Cache-Control: no-store`                                                            |
+| Zalew zapisów z fałszywymi adresami                               | Limit z jednego IP (`WAITLIST_RATE_LIMIT`, domyślnie 10 na 10 s) → `429` + `Retry-After`                                                                             |
+| Śmieci w requeście                                                | Zod → `400`, nieistniejące wydarzenie → `404`; nigdy 5xx, nic nie zapisane                                                                                           |
+| Miejsce spoza planu wydarzenia (np. `B5` na `waitlist-test`)      | `POST /api/reservations` → `400`, nic nie zapisane                                                                                                                   |
+| Płatność za ofertę po jej czasie, miejsce przejęła następna osoba | Sesja Stripe zwolnionej oferty jest wygaszana (punkty wracają webhookiem `expired`); jeśli płatność i tak przejdzie → zwrot pieniędzy (`reservation_gone`) i punktów |
+| Płatność po czasie oferty, miejsca nikt nie przejął               | Rezerwacja istnieje → bilet, wpis `missed` → `done`                                                                                                                  |
+
+`pnpm db:setup` jest idempotentny i **niczego nie usuwa**: spektakle z seeda (w tym `waitlist-test` z miejscami A1, A2) są dopisywane albo aktualizowane, przykładowe bilety trafiają tylko na wolne miejsca.
+
 ## Kolejka i oferty miejsc (Etap IV — część Olka)
 
 Frontend kolejki i moduły poczty są przygotowane na zaślepkach kontraktu.
