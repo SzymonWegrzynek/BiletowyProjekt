@@ -1,6 +1,6 @@
-import { eventsCollection, reservationsCollection } from "@/lib/db";
+import { eventsCollection } from "@/lib/db";
 import { apiError } from "@/lib/errors";
-import { activeReservationFilter } from "@/lib/reservation";
+import { eventAvailability } from "@/lib/waitlist-api";
 import { advanceWaitlistQuietly } from "@/lib/waitlist-queue";
 
 export async function GET(
@@ -12,7 +12,17 @@ export async function GET(
 
   const event = await eventsCollection().findOne(
     { _id: id },
-    { projection: { _id: 1, title: 1, date: 1, time: 1, stage: 1, price: 1 } },
+    {
+      projection: {
+        _id: 1,
+        title: 1,
+        date: 1,
+        time: 1,
+        stage: 1,
+        price: 1,
+        seats: 1,
+      },
+    },
   );
   if (!event) return apiError("NOT_FOUND", "Nie ma takiego spektaklu");
 
@@ -21,13 +31,10 @@ export async function GET(
   // więc miejsce oddane w ofercie nie wygląda na wolne.
   await advanceWaitlistQuietly(id);
 
-  const now = new Date();
-  const taken = await reservationsCollection()
-    .find(
-      { eventId: id, ...activeReservationFilter(now) },
-      { projection: { _id: 0, seatId: 1 } },
-    )
-    .toArray();
+  // Etap IV: soldOut = każde miejsce z planu kupione albo z ważną
+  // rezerwacją (ten sam filtr co takenSeats — wygasłe się nie liczą).
+  // Oferta z kolejki to zwykła rezerwacja, więc też zajmuje miejsce.
+  const { takenSeats, soldOut } = await eventAvailability(event, new Date());
 
-  return Response.json({ event, takenSeats: taken.map((r) => r.seatId) });
+  return Response.json({ event, takenSeats, soldOut });
 }

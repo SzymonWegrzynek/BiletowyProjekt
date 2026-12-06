@@ -1,4 +1,4 @@
-import { SEED_EVENTS } from "./seed-events.ts";
+import { SEED_EVENTS, WAITLIST_TEST_EVENT } from "./seed-events.ts";
 export const STUB_EVENTS = SEED_EVENTS.map((event) => ({ ...event }));
 export const STUB_TAKEN_SEATS = ["A1", "A2", "C5", "F7"];
 
@@ -39,13 +39,9 @@ export const STUB_LOYALTY_POINTS = 1000;
 
 // Etap IV: wyłącznie przykłady kontraktu; endpointy produkcyjne ich nie używają.
 export const STUB_WAITLIST_ID = "6740c0ffee00000000000001";
+// To samo wydarzenie co w seedzie (lib/seed-events.ts) — zaślepka nie rozjedzie się z bazą.
 export const STUB_WAITLIST_EVENT = {
-  _id: "waitlist-test",
-  title: "Wieczór teatralny — lista oczekujących",
-  date: "2026-12-15",
-  time: "19:00",
-  stage: "Scena Kameralna",
-  price: 4500,
+  ...WAITLIST_TEST_EVENT,
   seats: ["A1", "A2"],
 };
 export const STUB_WAITLIST_STATUS = {

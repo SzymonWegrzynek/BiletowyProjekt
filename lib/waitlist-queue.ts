@@ -16,6 +16,7 @@ import type {
   WaitlistEntryStatus,
 } from "./schemas.ts";
 import { sendPendingOfferMails } from "./server/send-offer-mail.ts";
+import { expireCheckoutSessionQuietly } from "./stripe.ts";
 import { eventSeats } from "./waitlist.ts";
 
 // Etap IV, karta B — miejsce dla pierwszej osoby z kolejki.
@@ -107,6 +108,18 @@ async function giveSeatToNext(
   return entry;
 }
 
+// Rezerwacja oferty zniknęła (czas minął i miejsce przejęła następna osoba,
+// mail odrzucony, wypisanie) — jej sesja Stripe nie może żyć dalej bez
+// rezerwacji (Stripe trzyma sesję min. 30 min, oferta trwa 15). Wygaszamy ją
+// po zatwierdzeniu transakcji. Gdy Stripe potwierdzi, webhook
+// checkout.session.expired odda punkty wydane na tę próbę (Etap III). Gdy
+// wygaszenie się nie uda, spóźniona płatność i tak kończy się zwrotem
+// pieniędzy i punktów (reservation_gone) — invariant 13.
+async function expireFreedSession(sessionId: string | undefined) {
+  if (!sessionId) return;
+  await expireCheckoutSessionQuietly(sessionId);
+}
+
 type SeatOfferResult = "offered" | "taken" | "empty";
 
 // Wolne miejsce (brak dokumentu albo wygasła "held") → oferta dla pierwszej
@@ -117,6 +130,8 @@ async function offerFreeSeat(
   seatId: string,
   now: Date,
 ): Promise<SeatOfferResult> {
+  // Sesja Stripe zwolnionej rezerwacji (z ostatniej próby transakcji).
+  let freedSessionId: string | undefined;
   try {
     await inTransaction(async (session) => {
       const freed = await reservationsCollection().findOneAndDelete(
@@ -126,8 +141,9 @@ async function offerFreeSeat(
           status: "held",
           expiresAt: { $lte: now },
         },
-        { session, projection: { waitlistId: 1 } },
+        { session, projection: { waitlistId: 1, checkoutSessionId: 1 } },
       );
+      freedSessionId = freed?.checkoutSessionId;
       if (freed?.waitlistId && OBJECT_ID.test(freed.waitlistId)) {
         await waitlistCollection().updateOne(
           {
@@ -146,6 +162,7 @@ async function offerFreeSeat(
       // miejsca nie blokuje, a spóźniona płatność dostanie bilet (invariant 2).
       if (!entry) throw new QueueEmpty();
     });
+    await expireFreedSession(freedSessionId);
     return "offered";
   } catch (error) {
     if (error instanceof QueueEmpty) return "empty";
@@ -295,8 +312,10 @@ async function releaseOffer(
     { _id: entry.eventId },
     { projection: { _id: 1, price: 1 } },
   );
+  let freedSessionId: string | undefined;
   try {
     await inTransaction(async (session) => {
+      freedSessionId = undefined;
       const marked = await waitlistCollection().updateOne(
         { _id: entry._id, status: "offered", reservationId },
         {
@@ -313,8 +332,9 @@ async function releaseOffer(
       const _id = new ObjectId(reservationId);
       const freed = await reservationsCollection().findOneAndDelete(
         { _id, status: "held" },
-        { session, projection: { seatId: 1 } },
+        { session, projection: { seatId: 1, checkoutSessionId: 1 } },
       );
+      freedSessionId = freed?.checkoutSessionId;
       if (!freed) {
         const current = await reservationsCollection().findOne(
           { _id },
@@ -327,6 +347,7 @@ async function releaseOffer(
       }
       if (event) await giveSeatToNext(event, freed.seatId, now, session);
     });
+    await expireFreedSession(freedSessionId);
     return "released";
   } catch (error) {
     if (error instanceof EntryChanged) return "unchanged";

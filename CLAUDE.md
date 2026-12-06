@@ -128,12 +128,15 @@ Etap IV znów tylko **dodaje**. Ścieżki i pola z PDF-a — bez zmian nazw.
 | `GET /api/events/:id`           | —                         | jak wyżej + `soldOut: true`, gdy każde miejsce z planu jest kupione albo ma ważną rezerwację  |
 | `POST /api/events/:id/waitlist` | `{ email, customerName }` | `201 { waitlistId, position }`; ponowny zapis aktywnego e-maila → `200` z tym samym wpisem    |
 | `GET /api/waitlist/:id`         | —                         | `200 { status, position, reservationId?, offerExpiresAt? }`, `Cache-Control: no-store`        |
-| `DELETE /api/waitlist/:id`      | —                         | `200 { status, position }` — wypisanie; ponowne DELETE → ta sama odpowiedź                    |
+| `DELETE /api/waitlist/:id`      | —                         | `200 { status, position }` — wypisanie; ponowne DELETE → ta sama odpowiedź; opłacona → `409`  |
 
 - `status`: `waiting` (czeka), `offered` (ma rezerwację), `done` (kupił bilet), `missed` (nie zapłacił na czas albo mail nie doszedł), `left` (wypisał się).
 - `position`: dla `waiting` liczba osób `waiting` przed klientem + 1 (kolejność `joinedAt`, potem `_id`); dla pozostałych statusów `0`. Liczy ją `waitlistPosition()` z `lib/waitlist-queue.ts` — A i B liczą tak samo.
 - `reservationId` przy `offered` i `done`, `offerExpiresAt` (ISO) przy `offered`. Bez e-maila i imienia w odpowiedzi.
-- Odmowy: `400 VALIDATION_ERROR`, `404 NOT_FOUND` (brak wydarzenia / wpisu / złe id), `409 NOT_SOLD_OUT` (zapis na niewyprzedane wydarzenie), `429 RATE_LIMITED` (zapisy z 1 IP).
+- Odmowy: `400 VALIDATION_ERROR`, `404 NOT_FOUND` (brak wydarzenia / wpisu / złe id), `409 NOT_SOLD_OUT` (zapis na niewyprzedane wydarzenie), `409 ALREADY_PAID` (wypisanie z opłaconej oferty — bilet zostaje), `429 RATE_LIMITED` (zapisy z 1 IP, `WAITLIST_RATE_LIMIT`, domyślnie 10 na 10 s).
+- Ponowny zapis: aktywny wpis (`waiting` / `offered`) tego samego e-maila → `200` z tym samym `waitlistId` (także na niewyprzedanym wydarzeniu, np. w trakcie oferty — wtedy `position: 0`). Po `done` / `missed` / `left` → nowy wpis na końcu kolejki (`201`).
+- `GET /api/waitlist/:id` przy `offered` dodaje opcjonalnie `seatId` (front pokazuje miejsce).
+- Plan miejsc: `event.seats` (brak = A–H × 1–10). `POST /api/reservations` z miejscem spoza planu → `400`. Kod karty A: `lib/waitlist-api.ts` (`eventAvailability`, `planSeats`, `waitlistStatusBody`).
 - Oferta to **zwykła rezerwacja z Etapu I** (`held`, `expiresAt` z `RESERVATION_TTL_MINUTES`; na Vercelu w trybie testowym `2`). Link w mailu: `${APP_URL}/rezerwacja/<reservationId>` — płatność jak w Etapach II–III, z punktami albo bez.
 - E-mail na liście: `trim` + małe litery (jak `loyaltyEmailSchema`).
 

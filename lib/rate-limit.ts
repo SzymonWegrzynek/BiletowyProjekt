@@ -27,6 +27,13 @@ export function getLoyaltyRateLimit(): number {
   return readLimit("LOYALTY_RATE_LIMIT", 10);
 }
 
+// Ile zapisów na listę oczekujących (POST /api/events/:id/waitlist) jeden
+// klient (IP) może wysłać w oknie. Zwykły klient zapisuje się raz (podwójny
+// klik = 2), więc 10 na 10 s wystarczy, a zalew fałszywych adresów odpada.
+export function getWaitlistRateLimit(): number {
+  return readLimit("WAITLIST_RATE_LIMIT", 10);
+}
+
 // Vercel ustawia x-real-ip i x-forwarded-for sam, klient ich nie podmieni.
 export function clientIp(request: Request): string {
   const realIp = request.headers.get("x-real-ip")?.trim();
@@ -68,4 +75,12 @@ export function takeReservationSlot(
 // Osobny licznik: zalew odczytów salda nie blokuje rezerwacji i odwrotnie.
 export function takeLoyaltySlot(ip: string, now: Date): Promise<number | null> {
   return takeSlot("loyalty", ip, getLoyaltyRateLimit(), now);
+}
+
+// Etap IV: osobny licznik zapisów na listę oczekujących.
+export function takeWaitlistSlot(
+  ip: string,
+  now: Date,
+): Promise<number | null> {
+  return takeSlot("waitlist", ip, getWaitlistRateLimit(), now);
 }
