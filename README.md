@@ -513,6 +513,28 @@ jeszcze rzeczywistej wysyłki oferty.
 | Stałe 4xx / brak webhooka                 | Brak niekontrolowanych ponowień; `sent` nie oznacza `delivered`                | B wygasza ofertę i przydziela miejsce następnej osobie    |
 | Fałszywy, ponowiony lub spóźniony bounce  | Podpis Svix, kontrola aktualnej oferty i rezerwacji, obsługa duplikatów        | Atomowe i idempotentne `markOfferMissed` w B chroni zakup |
 
+## Partnerzy i asystent AI (Etap V)
+
+Partnerzy (porównywarki, biura podróży, asystenci AI) sprzedają nasze bilety przez API z kluczem. Kontrakt wewnętrzny (model partnera, format błędów, outbox zdarzeń, kto co pisze): `CLAUDE.md`, sekcja „Etap V”.
+
+- Klucze testowe `partner-a` i `partner-b`: `pnpm partners:setup` (wypisuje klucz **tylko raz**, w bazie zostaje hash; `--rotate` = nowe klucze). Kluczy nie wklejamy do repo ani Trello.
+- Serwer MCP: `POST /api/mcp` (Streamable HTTP), nagłówek `Authorization: Bearer <klucz>`. Narzędzia: `search_events`, `get_seats`, `reserve_seat` (zwraca `paymentUrl`), `get_reservation`.
+- Test lokalny: `pnpm dev`, potem `npx @modelcontextprotocol/inspector` → Streamable HTTP, `http://localhost:3000/api/mcp`, nagłówek `Authorization`. W Claude: connector z adresem `https://<vercel>/api/mcp` i kluczem w nagłówku.
+- Limit: 60 żądań na minutę na klucz (`PARTNER_RATE_LIMIT`), wspólny licznik API partnera i MCP.
+
+### Zagrożenia Etapu V — asystent AI (karta C, Paweł)
+
+| Zagrożenie                                                          | Jak się bronimy                                                                                                                                                 |
+| ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Asystent „kupuje” bilet bez płatności                               | W MCP nie ma narzędzia płatności ani potwierdzenia; stary `/purchase` nie działa dla rezerwacji partnera / MCP (404); bilet powstaje tylko po webhooku Stripe'a |
+| Link do płatności wygasa (sesja Stripe'a żyje 30 min)               | `paymentUrl` = nasza strona `/rezerwacja/:id` — licznik, „Zapłać” (nowa sesja przy każdym kliknięciu) i jasny komunikat po wygaśnięciu                          |
+| Rezerwacja, za którą nie da się zapłacić (brak `APP_URL`)           | `reserve_seat` sprawdza `APP_URL` **przed** zajęciem miejsca → błąd `PAYMENT_UNAVAILABLE`, miejsce zostaje wolne                                                |
+| Asystent ponawia `reserve_seat` w pętli                             | Te same dane → ta sama rezerwacja (unikalny indeks + odczyt zwycięzcy), inne dane → `SEAT_TAKEN`; limit 60/min na klucz → `429` z `Retry-After`                 |
+| Cudza rezerwacja przez MCP                                          | Odczyt zawsze z filtrem `partnerId`; ponowienie z danymi klienta innego partnera nie oddaje jego `reservationId` → `NOT_FOUND` / `SEAT_TAKEN`                   |
+| Surowy wyjątek zamiast odpowiedzi                                   | Każde narzędzie łapie błąd → wynik z `isError` i `{ error: { code, message } }`, szczegóły tylko w logach; złe argumenty odrzuca schemat Zod                    |
+| Treść z rozmowy jako zapytanie do bazy (`query: ".*"`)              | Tekst wyszukiwania jest escapowany przed `$regex`, długość ≤ 100                                                                                                |
+| Partner dostaje „wygasła”, a potem „sprzedana” (spóźniona płatność) | `partnerExpiredAt` w rezerwacji i ten sam warunek w zapisie biletu webhooka — wygrywa jedno; po „wygasła” płatność wraca (`partner_expired`)                    |
+
 ## Hosting
 
 Lekcja E04: gdy webhook płatności się opóźnia, UI po 30 sekundach informuje o oczekiwaniu, sprawdza status co 10 sekund i pozwala sprawdzić go ręcznie; bilet pokazuje wyłącznie po odpowiedzi API `paid` z kodem, nigdy na podstawie powrotu ze Stripe.

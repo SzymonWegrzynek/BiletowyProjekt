@@ -116,9 +116,24 @@ export type Reservation = CreateReservationInput & {
   // Etap IV: rezerwacja powstała z oferty listy oczekujących (karta B).
   // Webhook Stripe po zapisie biletu oznacza ten wpis jako "done".
   waitlistId?: string;
+  // Etap V: rezerwacja założona kluczem partnera (API albo MCP). Brak = sprzedaż
+  // publiczna. Partner widzi i potwierdza tylko rezerwacje ze swoim partnerId.
+  partnerId?: string;
+  // Etap V: kanał sprzedaży. Brak = "web" (rezerwacje sprzed Etapu V).
+  channel?: ReservationChannel;
+  // Etap V: kto zamienił rezerwację w bilet — "partner" (POST /confirm, bez
+  // płatności, rozliczenie miesięczne) albo "stripe" (webhook). Brak = stripe
+  // albo stary /purchase.
+  paidVia?: "partner" | "stripe";
+  // Etap V: partner dostał już reservation.expired dla tej rezerwacji. Od tej
+  // chwili nie może z niej powstać bilet — spóźniona płatność Stripe'a wraca
+  // (jak pointsReleasedAt), żeby partner nie dostał „wygasła”, a potem „sprzedana”.
+  partnerExpiredAt?: Date;
   code?: string;
   createdAt: Date;
 };
+
+export type ReservationChannel = "web" | "partner" | "mcp";
 
 // Body POST /api/reservations/:id/checkout. Brak body albo brak `points`
 // = zakup bez punktów (zachowanie Etapu II). Kwoty nie przyjmujemy nigdy.
@@ -269,4 +284,68 @@ export type WaitlistEntry = {
   // Kiedy wpis przeszedł w done / missed / left i dlaczego missed.
   closedAt?: Date;
   missedReason?: "expired" | "bounced";
+};
+
+// ─── Etap V: partnerzy (CLAUDE.md, „Etap V”) ───────────────────────────────
+
+// Partner z kluczem API. Jawnego klucza nie trzymamy — tylko SHA-256.
+export type Partner = {
+  _id: string; // np. "partner-a"
+  name: string;
+  keyHash: string; // hex SHA-256 klucza, unikalny indeks
+  createdAt: Date;
+  disabledAt?: Date;
+};
+
+export type PartnerEventType = "ticket.purchased" | "reservation.expired";
+
+// Outbox zdarzeń do partnera (karta B je wysyła). _id = id zdarzenia w ciele
+// POST do partnera, stałe przy ponowieniach: "<type>:<reservationId>".
+// scheduled: reservation.expired czeka na expiresAt (zapisane razem z rezerwacją);
+// pending: do wysłania; sent / failed: stan wysyłki karty B;
+// cancelled: scheduled, które straciło sens (rezerwacja sprzedana).
+export type PartnerEvent = {
+  _id: string;
+  partnerId: string;
+  type: PartnerEventType;
+  reservationId: string;
+  data: PartnerEventData;
+  status: "scheduled" | "pending" | "sent" | "failed" | "cancelled";
+  createdAt: Date; // createdAt w ciele zdarzenia
+  dueAt?: Date; // scheduled: kiedy można rozstrzygnąć wygaśnięcie
+  attempts: number;
+  nextAttemptAt?: Date;
+  lastError?: string;
+  updatedAt: Date;
+};
+
+// `data` w ciele zdarzenia. Bez imienia i e-maila klienta — partner je zna.
+export type PartnerEventData = {
+  reservationId: string;
+  eventId: string;
+  seatId: string;
+  code?: string; // tylko ticket.purchased
+};
+
+// Adres partnera na zdarzenia (karta B). Sekret jawny, bo nim podpisujemy.
+export type PartnerWebhook = {
+  _id: ObjectId; // webhookId
+  partnerId: string;
+  url: string;
+  secret: string;
+  active: boolean;
+  createdAt: Date;
+  disabledAt?: Date;
+};
+
+// Idempotency-Key partnera (karta A). Unikalny indeks { partnerId, key }.
+export type IdempotencyRecord = {
+  _id: ObjectId;
+  partnerId: string;
+  key: string;
+  requestHash: string;
+  status: "processing" | "done";
+  response?: { status: number; body: unknown };
+  createdAt: Date;
+  expiresAt: Date; // TTL
 };

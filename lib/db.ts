@@ -2,8 +2,12 @@ import { MongoClient, type Db } from "mongodb";
 import type {
   CheckoutAttempt,
   Event,
+  IdempotencyRecord,
   LoyaltyAccount,
   LoyaltyOperation,
+  Partner,
+  PartnerEvent,
+  PartnerWebhook,
   RateLimitWindow,
   Reservation,
   WaitlistEntry,
@@ -68,6 +72,23 @@ export function waitlistCollection() {
   return getDb().collection<WaitlistEntry>("waitlist");
 }
 
+// Etap V: partnerzy, outbox zdarzeń, adresy webhooków, Idempotency-Key.
+export function partnersCollection() {
+  return getDb().collection<Partner>("partners");
+}
+
+export function partnerEventsCollection() {
+  return getDb().collection<PartnerEvent>("partnerEvents");
+}
+
+export function partnerWebhooksCollection() {
+  return getDb().collection<PartnerWebhook>("partnerWebhooks");
+}
+
+export function idempotencyKeysCollection() {
+  return getDb().collection<IdempotencyRecord>("idempotencyKeys");
+}
+
 // Indeksy pilnują invariantów: jedno miejsce = jeden dokument, jeden kod = jeden bilet.
 // createIndex jest idempotentne. Wołają to `pnpm db:setup` i testy.
 export async function ensureIndexes(): Promise<void> {
@@ -112,6 +133,27 @@ export async function ensureIndexes(): Promise<void> {
   await waitlist.createIndex(
     { "mail.messageId": 1 },
     { partialFilterExpression: { "mail.messageId": { $exists: true } } },
+  );
+  // Etap V — partnerzy.
+  // Klucz API → partner: jeden hash = jeden partner.
+  await partnersCollection().createIndex({ keyHash: 1 }, { unique: true });
+  // Rezerwacje partnera (izolacja, rozliczenie miesięczne).
+  await reservations.createIndex(
+    { partnerId: 1, createdAt: 1 },
+    { partialFilterExpression: { partnerId: { $exists: true } } },
+  );
+  // Outbox: karta B bierze pending po kolei; scheduled → pending po dueAt.
+  await partnerEventsCollection().createIndex({ status: 1, nextAttemptAt: 1 });
+  await partnerEventsCollection().createIndex({ status: 1, dueAt: 1 });
+  await partnerWebhooksCollection().createIndex({ partnerId: 1, active: 1 });
+  // Idempotency-Key liczony osobno dla każdego partnera; TTL sprząta po dobie.
+  await idempotencyKeysCollection().createIndex(
+    { partnerId: 1, key: 1 },
+    { unique: true },
+  );
+  await idempotencyKeysCollection().createIndex(
+    { expiresAt: 1 },
+    { expireAfterSeconds: 0 },
   );
   // Liczniki limitu sprząta TTL po końcu okna; limit działa i bez tego indeksu.
   await rateLimitsCollection().createIndex(
