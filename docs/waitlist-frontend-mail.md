@@ -2,7 +2,7 @@
 
 Stan 29.11.2026: poczta C jest podłączona do backendu B Szymona.
 `POST /api/webhooks/resend` używa rzeczywistego `markOfferMissed`, a wyzwalacze B
-wysyłają i ponawiają maile. Frontend nadal czeka na endpointy A Pawła oraz seed
+wysyłają i ponawiają maile. Frontend korzysta z endpointów A Pawła i seeda
 `waitlist-test`. Próby z rzeczywistym Resend wymagają konfiguracji usługi.
 
 ## Co można sprawdzić teraz
@@ -73,7 +73,7 @@ miejsca w transakcjach, a **po ich zatwierdzeniu** wywołuje
 kolejno, po maksymalnie 5 s wysyłki każda. Błąd wysyłki zostawia zapis do
 ponowienia, nie cofa przydziału. Wyzwalacze są już podłączone do odczytu
 wydarzenia, rezerwacji i obsługi spóźnionej płatności w webhooku Stripe.
-Endpointy A muszą również wywoływać `advanceWaitlistQuietly(eventId)`.
+Endpointy A również wywołują `advanceWaitlistQuietly(eventId)`.
 
 ### Handler webhooka
 

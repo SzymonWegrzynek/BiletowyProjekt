@@ -498,7 +498,7 @@ Webhook Resenda jest podpisany jak webhook Stripe'a (Svix: nagłówki `svix-id`,
 
 ## Kolejka i oferty miejsc (Etap IV — część Olka)
 
-Frontend kolejki czeka na endpointy A; moduły poczty są podłączone do backendu B.
+Frontend kolejki korzysta z endpointów A (Paweł); moduły poczty są podłączone do backendu B.
 Podgląd lokalny: `/dev/kolejka` (tylko development), podgląd maila:
 `pnpm email:offer:preview`. [Opis integracji i pozostałych zależności](docs/waitlist-frontend-mail.md).
 `POST /api/webhooks/resend` weryfikuje podpis Svix i woła `markOfferMissed`
