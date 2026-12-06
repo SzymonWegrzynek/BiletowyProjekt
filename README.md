@@ -117,6 +117,8 @@ Baza jest **wspólna, w chmurze (Atlas)** — nie trzeba niczego instalować lok
 | `RESEND_FROM`             | nadawca, bez domeny: `Kasa teatru <onboarding@resend.dev>` |
 | `RESEND_MODE`             | `test` = tylko adresy `…@resend.dev`                       |
 | `RESEND_WEBHOOK_SECRET`   | sekret podpisu webhooka Resenda (`whsec_…`)                |
+| `PARTNER_RATE_LIMIT`      | żądania na klucz partnera na minutę, API + MCP (60)        |
+| `CRON_SECRET`             | sekret Vercel Cron (`/api/cron/partner-events`)            |
 
 - Pliku `.env` **nie commitujemy**. Adres bazy przekazujemy sobie prywatnie.
 - Nowa zmienna = wpis w `.env.example`.
@@ -534,6 +536,28 @@ Partnerzy (porównywarki, biura podróży, asystenci AI) sprzedają nasze bilety
 | Surowy wyjątek zamiast odpowiedzi                                   | Każde narzędzie łapie błąd → wynik z `isError` i `{ error: { code, message } }`, szczegóły tylko w logach; złe argumenty odrzuca schemat Zod                    |
 | Treść z rozmowy jako zapytanie do bazy (`query: ".*"`)              | Tekst wyszukiwania jest escapowany przed `$regex`, długość ≤ 100                                                                                                |
 | Partner dostaje „wygasła”, a potem „sprzedana” (spóźniona płatność) | `partnerExpiredAt` w rezerwacji i ten sam warunek w zapisie biletu webhooka — wygrywa jedno; po „wygasła” płatność wraca (`partner_expired`)                    |
+
+### Zdarzenia do partnera (karta B, Olek)
+
+- `POST /api/partner/v1/webhooks` `{ url }` → `201 { webhookId, secret }` (sekret tylko raz), `DELETE /api/partner/v1/webhooks/:id` → `{ webhookId, active: false }`. Kod: `lib/partner-webhooks.ts`.
+- Wysyłka z outboxa `partnerEvents`: `POST` z `{ id, type, createdAt, data }`, nagłówki `X-Timestamp` (sekundy) i `X-Signature` = HMAC-SHA256 hex z `"<X-Timestamp>.<ciało>"` sekretem adresu.
+- Wyzwalacze bez crona: `deliverPartnerEventsInBackground()` (po odpowiedzi, przez `after()`) w `GET /api/events/:id`, `/api/mcp`, webhooku Stripe'a i endpointach partnera. Zapas: Vercel Cron raz dziennie → `GET /api/cron/partner-events` (`CRON_SECRET`).
+- Test ręczny: adres z [webhook.site](https://webhook.site) → `POST /webhooks` → rezerwacja partnera → confirm albo wygaśnięcie (`RESERVATION_TTL_MINUTES=2`) → zdarzenie na webhook.site; podpis sprawdza kod z `/docs#podpis`.
+- Dokumentacja dla partnerów: strona `/docs`.
+
+### Zagrożenia Etapu V — zdarzenia do partnera (karta B, Olek)
+
+| Zagrożenie                                                      | Jak się bronimy                                                                                                                                                                                          |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Partner nie odpowiada (timeout, 5xx, brak sieci)                | Timeout 5 s; wysyłka **po** odpowiedzi i poza transakcją sprzedaży — confirm i płatność nigdy na nią nie czekają                                                                                         |
+| Zdarzenie gubi się przy awarii                                  | Outbox w bazie; ponowienia z rosnącym odstępem (30 s, 1 min, 2 min…), najwyżej 8 prób, potem `failed` z `lastError`                                                                                      |
+| Duplikaty u partnera                                            | Każda próba ma to samo `id` zdarzenia (partner odrzuca powtórkę); po 2xx status `sent` — nie wysyłamy ponownie; przy kilku adresach ponowienie idzie tylko na te, które nie potwierdziły (`deliveredTo`) |
+| Dwa wyzwalacze wysyłają to samo                                 | Zdarzenie bierze warunkowy `findOneAndUpdate` (`pending` + `nextAttemptAt <= now` → lease 60 s) — 10 równoległych wyzwalaczy = jedna wysyłka                                                             |
+| Rezerwacja wygasa, a nikt jej nie odczytuje (cron raz dziennie) | Każdy wyzwalacz najpierw woła `promoteDueExpiries()`; dzienny cron jako zapas                                                                                                                            |
+| Odtworzenie starego zdarzenia / podrobione zdarzenie            | Podpis HMAC z sekretem adresu i z `X-Timestamp`; `/docs` każe sprawdzać świeżość (5 min) i porównywać w stałym czasie                                                                                    |
+| Adres wskazuje naszą sieć wewnętrzną (SSRF)                     | Tylko `https`, bez `localhost` / `.internal` / adresów prywatnych przy rejestracji; przy każdej wysyłce sprawdzamy adresy z DNS; bez podążania za przekierowaniami                                       |
+| Adres wyłączony w trakcie ponowień                              | Adresy czytamy przy każdej próbie — wyłączony nie dostaje już nic; bez aktywnego adresu zdarzenie → `failed`                                                                                             |
+| Sekret wycieka w odpowiedziach                                  | Zwracany tylko w `201` rejestracji; `Cache-Control: no-store`                                                                                                                                            |
 
 ## Hosting
 

@@ -65,6 +65,11 @@ lib/reservation-service.ts     # Etap V: jedna logika rezerwacji (publiczne API,
 lib/partners.ts                # Etap V: klucze partnerów (hash, Bearer)
 lib/partner-events.ts          # Etap V: outbox zdarzeń do partnera
 lib/mcp-tools.ts               # Etap V: karta C — narzędzia MCP (Paweł)
+lib/partner-api.ts             # Etap V: requirePartner() — klucz (401) + limit (429) dla /api/partner/v1
+lib/partner-webhooks.ts        # Etap V: karta B — adresy partnera, podpis, wysyłka zdarzeń (Olek)
+app/api/partner/v1/webhooks/   # Etap V: karta B — POST i DELETE /:id
+app/api/cron/partner-events/   # Etap V: karta B — zapasowy Vercel Cron (CRON_SECRET)
+app/docs/page.tsx              # Etap V: dokumentacja dla partnerów
 app/api/mcp/route.ts           # Etap V: karta C — serwer MCP
 scripts/setup-partners.ts      # pnpm partners:setup [--rotate]
 scripts/setup-db.ts       # indeksy + seed
@@ -229,6 +234,14 @@ Etap V znów tylko **dodaje**. Publiczne API zostaje bez zmian (także format b�
 - **„Wygasła” vs spóźniona płatność:** zapis biletu w webhooku ma `partnerExpiredAt: { $exists: false }` (jak `pointsReleasedAt`). Partner, który dostał `reservation.expired`, nigdy potem nie dostanie `ticket.purchased` — płatność wraca (`refund … "partner_expired"`) razem z punktami.
 - Wyzwalacze (bez crona): karta B woła `promoteDueExpiries()` przed każdą wysyłką. Rozstrzygnięcie jest idempotentne — równoległe wywołania i przerwanie w połowie są bezpieczne.
 - Kolekcje karty A i B: `idempotencyKeys` (`IdempotencyRecord`, unikalny `{ partnerId, key }`, TTL `expiresAt`), `partnerWebhooks` (`PartnerWebhook`). Indeksy w `ensureIndexes()`.
+
+**Wysyłka zdarzeń — karta B** (`lib/partner-webhooks.ts`):
+
+- `POST /api/partner/v1/webhooks` `{ url }` → `201 { webhookId, secret }` (`whsec_…`, tylko w tej odpowiedzi); adres tylko `https`, publiczny (`webhookUrlProblem()`), inaczej `400 VALIDATION_ERROR`. `DELETE /api/partner/v1/webhooks/:id` → `200 { webhookId, active: false }`, ponowne DELETE to samo, cudzy / zły id → `404`.
+- Ciało `{ id, type, createdAt, data }`, nagłówki `X-Timestamp` (sekundy unix) i `X-Signature` = HMAC-SHA256 hex z `"<X-Timestamp>.<ciało>"` sekretem adresu.
+- `deliverPartnerEvents()`: `promoteDueExpiries()` → warunkowe wzięcie `pending` z `nextAttemptAt <= now` (lease 60 s, `attempts + 1`) → `POST` na każdy aktywny adres partnera spoza `deliveredTo` (timeout 5 s, bez przekierowań, DNS nie może wskazywać sieci prywatnej). Wszystkie 2xx → `sent`; błąd → `nextAttemptAt` za 30 s · 2^(n−1) (do 6 h), po 8 próbach `failed` + `lastError`; brak aktywnego adresu → `failed`.
+- Wyzwalacze: `deliverPartnerEventsInBackground()` (`after()`, po odpowiedzi; poza żądaniem nic nie robi) w `GET /api/events/:id`, `/api/mcp`, webhooku Stripe'a po `enqueueTicketPurchased` i w endpointach `/api/partner/v1` — **karta A woła go w swoich route'ach** (po `requirePartner()`, zwłaszcza po confirm). Zapas: `GET /api/cron/partner-events` (Vercel Cron raz dziennie, `Authorization: Bearer <CRON_SECRET>`).
+- Stanu wysyłki (`attempts`, `nextAttemptAt`, `deliveredTo`, `sent` / `failed`) nie pisz nigdzie poza `lib/partner-webhooks.ts`.
 
 Kto co robi w Etapie V: Paweł — kontrakt, setup, MCP (karta C), testy i demo; Maciek — API partnera (karta A), idempotencja, izolacja, limit; Olek — webhooki partnera (karta B), wysyłka z podpisem, `/docs`.
 
