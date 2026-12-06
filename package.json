@@ -16,9 +16,12 @@
     "email:offer:preview": "node --experimental-strip-types scripts/preview-offer-email.ts",
     "db:setup": "node --experimental-strip-types --env-file-if-exists=.env scripts/setup-db.ts",
     "loyalty:pending": "node --experimental-strip-types --env-file-if-exists=.env scripts/loyalty-pending.ts",
-    "waitlist:pending": "node --experimental-strip-types --env-file-if-exists=.env scripts/waitlist-pending.ts"
+    "waitlist:pending": "node --experimental-strip-types --env-file-if-exists=.env scripts/waitlist-pending.ts",
+    "partners:setup": "node --experimental-strip-types --env-file-if-exists=.env scripts/setup-partners.ts"
   },
   "dependencies": {
+    "@modelcontextprotocol/server": "2.4.0",
+    "mcp-handler": "2.5.0",
     "mongodb": "^7.7.0",
     "next": "16.4.2",
     "react": "19.3.0",

@@ -11,6 +11,7 @@ import {
   claimAttemptForPayment,
   compensateAttempt,
 } from "@/lib/payment-attempts";
+import { enqueueTicketPurchased } from "@/lib/partner-events";
 import { reservationIdSchema } from "@/lib/schemas";
 import { sendTicketConfirmation } from "@/lib/server/send-ticket-confirmation";
 import {
@@ -152,10 +153,18 @@ async function handlePaidSession(
   for (let attempt = 1; attempt <= MAX_CODE_ATTEMPTS; attempt++) {
     try {
       const updated = await reservations.findOneAndUpdate(
-        { _id, status: "held", pointsReleasedAt: { $exists: false } },
+        // Etap V: partner dostał już reservation.expired → biletu nie ma
+        // (partnerExpiredAt, lib/partner-events.ts), spóźniona płatność wraca.
+        {
+          _id,
+          status: "held",
+          pointsReleasedAt: { $exists: false },
+          partnerExpiredAt: { $exists: false },
+        },
         {
           $set: {
             status: "purchased",
+            paidVia: "stripe",
             code: generateTicketCode(),
             paidAt,
             paidSessionId: session.id,
@@ -163,12 +172,18 @@ async function handlePaidSession(
             ...reward,
           },
         },
-        { returnDocument: "after", projection: { _id: 1, waitlistId: 1 } },
+        {
+          returnDocument: "after",
+          projection: { _id: 1, waitlistId: 1, partnerId: 1 },
+        },
       );
       if (updated) {
         // Etap IV: opłacona oferta z listy → wpis "done". Błąd → 500 i
         // ponowienie, które trafi do gałęzi „ta sama sesja” niżej.
         if (updated.waitlistId) await markOfferPaid(reservationId);
+        // Etap V: rezerwacja partnera / MCP → ticket.purchased do outboxa.
+        // Błąd → 500 i ponowienie, które trafi do gałęzi „ta sama sesja”.
+        if (updated.partnerId) await enqueueTicketPurchased(reservationId);
         // Bilet już jest. Punkty dopisujemy po nim — awaria Voucherify
         // zostawia nagrodę "pending", ale nie zabiera biletu.
         await awardPurchasePoints(_id);
@@ -195,7 +210,9 @@ async function handlePaidSession(
         status: 1,
         paidSessionId: 1,
         pointsReleasedAt: 1,
+        partnerExpiredAt: 1,
         waitlistId: 1,
+        partnerId: 1,
       },
     },
   );
@@ -204,6 +221,7 @@ async function handlePaidSession(
   if (existing?.status === "purchased") {
     if (existing.paidSessionId === session.id) {
       if (existing.waitlistId) await markOfferPaid(reservationId);
+      if (existing.partnerId) await enqueueTicketPurchased(reservationId);
       // Ponowienie — przy okazji dokańczamy nagrodę, jeśli poprzednio
       // Voucherify nie odpowiedział (operacja wykona się najwyżej raz).
       await awardPurchasePoints(_id);
@@ -242,6 +260,18 @@ async function handlePaidSession(
       allowPaid: true,
     });
     // Wygasła rezerwacja tego miejsca może teraz trafić do kolejki.
+    await advanceWaitlistQuietly(existing.eventId);
+    return;
+  }
+
+  if (existing.partnerExpiredAt) {
+    // Etap V: partner dostał już reservation.expired — bilet by temu
+    // przeczył, więc spóźniona płatność wraca (pieniądze i punkty).
+    await refund(session, reservationId, "partner_expired");
+    await returnSpentPointsQuietly(reservationId);
+    await returnAttemptPoints(attemptId, "partner_expired", {
+      allowPaid: true,
+    });
     await advanceWaitlistQuietly(existing.eventId);
     return;
   }

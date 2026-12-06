@@ -51,9 +51,10 @@ async function takeSlot(
   ip: string,
   limit: number,
   now: Date,
+  windowMs = WINDOW_MS,
 ): Promise<number | null> {
-  const windowStart = Math.floor(now.getTime() / WINDOW_MS) * WINDOW_MS;
-  const windowEnd = windowStart + WINDOW_MS;
+  const windowStart = Math.floor(now.getTime() / windowMs) * windowMs;
+  const windowEnd = windowStart + windowMs;
 
   const counter = await rateLimitsCollection().findOneAndUpdate(
     { _id: `${scope}:${ip}:${windowStart}` },
@@ -83,4 +84,26 @@ export function takeWaitlistSlot(
   now: Date,
 ): Promise<number | null> {
   return takeSlot("waitlist", ip, getWaitlistRateLimit(), now);
+}
+
+// Etap V: limit klucza partnera — 60 żądań na minutę (kontrakt PDF), jeden
+// licznik dla /api/partner/v1 i /api/mcp. Klucz licznika = partnerId, nie IP,
+// więc instancje na Vercelu i kanały dzielą jeden licznik.
+const PARTNER_WINDOW_MS = 60_000;
+
+export function getPartnerRateLimit(): number {
+  return readLimit("PARTNER_RATE_LIMIT", 60);
+}
+
+export function takePartnerSlot(
+  partnerId: string,
+  now: Date,
+): Promise<number | null> {
+  return takeSlot(
+    "partner",
+    partnerId,
+    getPartnerRateLimit(),
+    now,
+    PARTNER_WINDOW_MS,
+  );
 }

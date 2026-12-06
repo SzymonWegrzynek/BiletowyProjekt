@@ -61,3 +61,57 @@ export const STUB_WAITLIST_STATUS = {
   missed: { status: "missed", position: 0 },
   left: { status: "left", position: 0 },
 } as const;
+
+// Etap V — przykładowe odpowiedzi API partnera, zdarzeń i MCP (kontrakt PDF).
+// Karty A, B i C mogą na nich startować; produkcja ich nie używa.
+export const STUB_PARTNER_RESERVATION = {
+  reservationId: "6740c0ffee00000000000005",
+  expiresAt: "2026-12-15T17:15:00.000Z",
+};
+
+export const STUB_PARTNER_CONFIRM = { code: "TEA-7F3K9Q" };
+
+export const STUB_PARTNER_RESERVATION_STATUS = {
+  held: { status: "held", expiresAt: "2026-12-15T17:15:00.000Z" },
+  paid: {
+    status: "paid",
+    expiresAt: "2026-12-15T17:15:00.000Z",
+    code: "TEA-7F3K9Q",
+  },
+  expired: { status: "expired", expiresAt: "2026-12-15T17:00:00.000Z" },
+} as const;
+
+export const STUB_PARTNER_WEBHOOK = {
+  webhookId: "6740c0ffee00000000000006",
+  secret: "whsec_zaslepka",
+};
+
+// Ciało POST do partnera (karta B). id = "<type>:<reservationId>".
+export const STUB_PARTNER_EVENTS = {
+  purchased: {
+    id: "ticket.purchased:6740c0ffee00000000000005",
+    type: "ticket.purchased",
+    createdAt: "2026-12-15T17:05:00.000Z",
+    data: {
+      reservationId: "6740c0ffee00000000000005",
+      eventId: "dziady",
+      seatId: "F7",
+      code: "TEA-7F3K9Q",
+    },
+  },
+  expired: {
+    id: "reservation.expired:6740c0ffee00000000000005",
+    type: "reservation.expired",
+    createdAt: "2026-12-15T17:15:00.000Z",
+    data: {
+      reservationId: "6740c0ffee00000000000005",
+      eventId: "dziady",
+      seatId: "F7",
+    },
+  },
+} as const;
+
+// Błąd API partnera i MCP — inny format niż publiczne { error, code }.
+export const STUB_PARTNER_ERROR = {
+  error: { code: "UNAUTHORIZED", message: "Brak albo niepoprawny klucz API" },
+};

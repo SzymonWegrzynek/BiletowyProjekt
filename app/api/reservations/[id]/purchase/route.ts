@@ -28,7 +28,14 @@ export async function POST(
   for (let attempt = 1; attempt <= MAX_CODE_ATTEMPTS; attempt++) {
     try {
       const updated = await reservations.findOneAndUpdate(
-        { _id, status: "held", expiresAt: { $gt: now } },
+        // Etap V: rezerwacje partnera i MCP nie idą przez stary /purchase —
+        // partner potwierdza je w swoim API, użytkownik MCP płaci Stripe'em.
+        {
+          _id,
+          status: "held",
+          expiresAt: { $gt: now },
+          partnerId: { $exists: false },
+        },
         { $set: { status: "purchased", code: generateTicketCode() } },
         { returnDocument: "after" },
       );
@@ -46,7 +53,7 @@ export async function POST(
 
   // Zapis nic nie zmienił — tylko odczyt, żeby powiedzieć dlaczego.
   const existing = await reservations.findOne(
-    { _id },
+    { _id, partnerId: { $exists: false } },
     { projection: { status: 1, code: 1 } },
   );
   if (!existing) return apiError("NOT_FOUND", "Nie ma takiej rezerwacji");

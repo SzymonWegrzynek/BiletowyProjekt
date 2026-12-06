@@ -94,6 +94,8 @@ export function isSignatureError(error: unknown): boolean {
 
 // Dlaczego oddajemy pieniądze — trafia do metadata zwrotu i do logów.
 export type RefundReason =
+  // Etap V: partner dostał już reservation.expired dla tej rezerwacji.
+  | "partner_expired"
   // Rezerwacja wygasła, a miejsce przejął ktoś inny (dokumentu już nie ma).
   | "reservation_gone"
   // Rezerwacja jest już opłacona inną sesją Checkout.

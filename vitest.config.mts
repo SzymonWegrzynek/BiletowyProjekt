@@ -33,6 +33,7 @@ export default defineConfig({
       RESERVATION_RATE_LIMIT: "100000",
       LOYALTY_RATE_LIMIT: "100000",
       WAITLIST_RATE_LIMIT: "100000",
+      PARTNER_RATE_LIMIT: "100000",
       LOYALTY_BALANCE_CACHE_SECONDS: "0",
     },
   },

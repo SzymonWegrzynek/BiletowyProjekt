@@ -9,7 +9,8 @@ System rezerwacji biletów do teatru. Klient wybiera spektakl i miejsce, rezerwu
 - **Etap I** (zrobiony): rezerwacja, wygasanie, zakup bez płatności (`/purchase`), limit 429.
 - **Etap II** (zrobiony): płatności Stripe — cena, sesja Checkout, webhook, status rezerwacji.
 - **Etap III** (zrobiony): punkty lojalnościowe Voucherify — saldo, płatność częściowo punktami, nagroda za zakup, mail z biletem (Resend).
-- **Etap IV** (teraz): lista oczekujących na wyprzedane wydarzenie — zapis, oferta miejsca dla pierwszej osoby, mail z ofertą (Resend), webhook Resenda.
+- **Etap IV** (zrobiony): lista oczekujących na wyprzedane wydarzenie — zapis, oferta miejsca dla pierwszej osoby, mail z ofertą (Resend), webhook Resenda.
+- **Etap V** (teraz): partnerzy — API z kluczem (`/api/partner/v1`), zdarzenia do partnera (webhooki z podpisem), serwer MCP dla asystentów AI (`/api/mcp`).
 
 Projekt szkolny z przedmiotu Projektowanie i Architektura Systemów. Ocena opiera się na poprawności (reliability): transakcje, unikalne indeksy, warunkowe update'y, idempotencja.
 
@@ -21,6 +22,7 @@ Projekt szkolny z przedmiotu Projektowanie i Architektura Systemów. Ocena opier
 - **pnpm**, hosting na **Vercel**
 
 - **Stripe** — oficjalna paczka `stripe` (zgoda zespołu na Etap II), tylko po stronie serwera, przez `lib/stripe.ts`
+- **MCP** — `mcp-handler` + `@modelcontextprotocol/server` (Etap V, zalecane w PDF), tylko w `app/api/mcp/route.ts` i `lib/mcp-tools.ts`
 
 **Nie używaj:** Prismy, Mongoose, npm/yarn, Dockera, Redisa, bibliotek do stanu globalnego, `@stripe/stripe-js` ani Stripe Elements (płacimy na stronie Stripe Checkout). Nie dodawaj innych nowych zależności bez pytania.
 
@@ -59,6 +61,12 @@ lib/waitlist.ts           # Etap IV: schematy kontraktu listy (Zod), plan miejsc
 lib/waitlist-queue.ts     # Etap IV: karta B — oferty, wyzwalacze, wypisanie (Szymon)
 lib/server/send-offer-mail.ts  # Etap IV: karta C — mail z ofertą (Olek)
 lib/server/resend-webhook.ts   # Etap IV: karta C — podpis i obsługa webhooka Resenda (Olek)
+lib/reservation-service.ts     # Etap V: jedna logika rezerwacji (publiczne API, partner, MCP)
+lib/partners.ts                # Etap V: klucze partnerów (hash, Bearer)
+lib/partner-events.ts          # Etap V: outbox zdarzeń do partnera
+lib/mcp-tools.ts               # Etap V: karta C — narzędzia MCP (Paweł)
+app/api/mcp/route.ts           # Etap V: karta C — serwer MCP
+scripts/setup-partners.ts      # pnpm partners:setup [--rotate]
 scripts/setup-db.ts       # indeksy + seed
 scripts/waitlist-pending.ts    # pnpm waitlist:pending [--finish]
 tests/                    # testy API
@@ -182,22 +190,68 @@ Sygnały między kartami:
 
 Wyzwalacze (bez crona — Vercel Cron na darmowym planie działa raz dziennie): `advanceWaitlistQuietly(eventId)` wołają `GET /api/events/:id` (przed liczeniem `takenSeats`), `POST /api/reservations`, webhook Stripe (spóźniona płatność ze zwrotem) oraz endpointy karty A (`POST` zapis, `GET` i `DELETE /api/waitlist/:id`). Webhook Resenda woła `markOfferMissed` + `sendPendingOfferMails`. Bez aktywnych wpisów to jedno zapytanie; najwyżej 3 oferty / maile na żądanie (`QUEUE_STEP_LIMIT`); błąd tylko w logach, odpowiedź bez zmian. Ręcznie: `pnpm waitlist:pending [--finish]`.
 
+### Etap V — partnerzy i MCP (kontrakt wewnętrzny)
+
+Etap V znów tylko **dodaje**. Publiczne API zostaje bez zmian (także format błędów). Ścieżki i pola z PDF-a:
+
+| Endpoint                                        | Body / nagłówki                                                     | Odpowiedź                                                                 |
+| ----------------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `GET /api/partner/v1/events`, `…/events/:id`    | `Authorization: Bearer <klucz>`                                     | to samo co `GET /api/events`, `GET /api/events/:id`                       |
+| `POST /api/partner/v1/reservations`             | `{ eventId, seatId, customerName, email }`, opcj. `Idempotency-Key` | `201 { reservationId, expiresAt }`                                        |
+| `POST /api/partner/v1/reservations/:id/confirm` | —                                                                   | `{ code }`; wygasła → `410`; rezerwacja z MCP → `409`                     |
+| `GET /api/partner/v1/reservations/:id`          | —                                                                   | `{ status, expiresAt, code? }` (`held` / `paid` / `expired`)              |
+| `POST /api/partner/v1/webhooks`                 | `{ url }`                                                           | `201 { webhookId, secret }`                                               |
+| `DELETE /api/partner/v1/webhooks/:id`           | —                                                                   | wyłącza wysyłanie na ten adres                                            |
+| `POST /api/mcp`                                 | MCP (Streamable HTTP), klucz w `Authorization`                      | narzędzia `search_events`, `get_seats`, `reserve_seat`, `get_reservation` |
+
+**Format błędów** pod `/api/partner/v1` i `/api/mcp`: `{ "error": { "code": "KOD", "message": "…" } }` — przez `partnerError()` z `lib/errors.ts` (w MCP: `toolError()` z `lib/mcp-tools.ts`, wynik narzędzia z `isError`). Publiczne API dalej `apiError()`. Nowe kody: `401 UNAUTHORIZED` (brak / zły klucz, nagłówek `WWW-Authenticate: Bearer`), `422 IDEMPOTENCY_MISMATCH` (ten sam `Idempotency-Key`, inne ciało), `409 IDEMPOTENCY_IN_PROGRESS`, `409 NOT_CONFIRMABLE` (confirm rezerwacji z MCP). Cudza / publiczna rezerwacja → `404 NOT_FOUND` (nie zdradzamy, że istnieje).
+
+**Klucze:** kolekcja `partners` (`_id` = `partner-a` / `partner-b`, `keyHash` = SHA-256 klucza, unikalny indeks; jawnego klucza nie trzymamy). Klucz → partner: `authenticatePartner(request)` / `findPartnerByKey()` z `lib/partners.ts` (wspólne dla A i C). Tworzy je `pnpm partners:setup` (`--rotate` = nowe).
+
+**Limit:** `takePartnerSlot(partnerId, now)` z `lib/rate-limit.ts` — 60 żądań na minutę na klucz (`PARTNER_RATE_LIMIT`), jeden licznik dla API partnera i MCP, liczony po uwierzytelnieniu. Przekroczenie → `429 RATE_LIMITED` + `Retry-After`.
+
+**Jedna logika rezerwacji** (`lib/reservation-service.ts`):
+
+- `createReservation(input, now, { partnerId?, channel? })` — publiczny `POST /api/reservations`, API partnera (`channel: "partner"`) i `reserve_seat` (`channel: "mcp"`). Wynik `{ ok, created, reservation }` albo `{ ok: false, code }`; route sam wybiera format błędu. Ponowienie z tymi samymi danymi oddaje tę samą rezerwację **tylko temu samemu właścicielowi** (filtr `partnerId`).
+- `reservationApiStatus()` i `findPartnerReservation(partnerId, id, now)` — status i odczyt rezerwacji partnera (cudza → `null`).
+- Rezerwacja partnera ma `partnerId` i `channel`; bilet partnera (confirm) dostaje `paidVia: "partner"` (rozliczenie miesięczne), webhook ustawia `paidVia: "stripe"`. Stary `/purchase` nie działa dla rezerwacji z `partnerId` (404).
+
+**Zdarzenia do partnera — outbox `partnerEvents`** (`lib/partner-events.ts`). Karta B wysyła **tylko** zdarzenia `pending`; nikt poza tym modułem ich nie tworzy:
+
+| Zdarzenie             | Skąd                                                                                                             | Funkcja                                         |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| `reservation.expired` | zapisane jako `scheduled` (`dueAt = expiresAt`) **w transakcji tworzenia** rezerwacji partnera / MCP             | `schedulePartnerExpiry`                         |
+| → `pending`           | po `expiresAt`: warunkowy zapis `partnerExpiredAt` w rezerwacji (`held`, `expiresAt <= now`) albo brak dokumentu | `promoteDueExpiries(now)`                       |
+| → `cancelled`         | rezerwacja jest `purchased`                                                                                      | `promoteDueExpiries` / `enqueueTicketPurchased` |
+| `ticket.purchased`    | po zapisie biletu: confirm partnera (karta A), webhook Stripe'a (także ponowienie tej samej sesji)               | `enqueueTicketPurchased(id)`                    |
+
+- `_id` zdarzenia = `"<type>:<reservationId>"` — to `id` w ciele `{ id, type, createdAt, data }`, stałe przy ponowieniach; `data` = `{ reservationId, eventId, seatId, code? }` (bez imienia i e-maila).
+- **„Wygasła” vs spóźniona płatność:** zapis biletu w webhooku ma `partnerExpiredAt: { $exists: false }` (jak `pointsReleasedAt`). Partner, który dostał `reservation.expired`, nigdy potem nie dostanie `ticket.purchased` — płatność wraca (`refund … "partner_expired"`) razem z punktami.
+- Wyzwalacze (bez crona): karta B woła `promoteDueExpiries()` przed każdą wysyłką. Rozstrzygnięcie jest idempotentne — równoległe wywołania i przerwanie w połowie są bezpieczne.
+- Kolekcje karty A i B: `idempotencyKeys` (`IdempotencyRecord`, unikalny `{ partnerId, key }`, TTL `expiresAt`), `partnerWebhooks` (`PartnerWebhook`). Indeksy w `ensureIndexes()`.
+
+Kto co robi w Etapie V: Paweł — kontrakt, setup, MCP (karta C), testy i demo; Maciek — API partnera (karta A), idempotencja, izolacja, limit; Olek — webhooki partnera (karta B), wysyłka z podpisem, `/docs`.
+
 ### Błędy
 
 Format: `{ "error": "komunikat po polsku", "code": "KOD" }`
 
-| Status | `code`                | Kiedy                                              |
-| ------ | --------------------- | -------------------------------------------------- |
-| 400    | `VALIDATION_ERROR`    | błędne dane (Zod)                                  |
-| 404    | `NOT_FOUND`           | brak spektaklu / rezerwacji                        |
-| 409    | `SEAT_TAKEN`          | miejsce zajęte                                     |
-| 410    | `RESERVATION_EXPIRED` | rezerwacja wygasła                                 |
-| 409    | `ALREADY_PAID`        | `/checkout` dla opłaconej rezerwacji               |
-| 429    | `RATE_LIMITED`        | za dużo rezerwacji z 1 IP                          |
-| 503    | `PAYMENT_UNAVAILABLE` | Stripe nie odpowiada / brak konfiguracji płatności |
-| 409    | `INSUFFICIENT_POINTS` | checkout: za mało punktów na karcie (Etap III)     |
-| 503    | `LOYALTY_UNAVAILABLE` | Voucherify nie odpowiada / brak konfiguracji       |
-| 409    | `NOT_SOLD_OUT`        | zapis na listę niewyprzedanego wydarzenia (Et. IV) |
+| Status | `code`                    | Kiedy                                              |
+| ------ | ------------------------- | -------------------------------------------------- |
+| 400    | `VALIDATION_ERROR`        | błędne dane (Zod)                                  |
+| 404    | `NOT_FOUND`               | brak spektaklu / rezerwacji                        |
+| 409    | `SEAT_TAKEN`              | miejsce zajęte                                     |
+| 410    | `RESERVATION_EXPIRED`     | rezerwacja wygasła                                 |
+| 409    | `ALREADY_PAID`            | `/checkout` dla opłaconej rezerwacji               |
+| 429    | `RATE_LIMITED`            | za dużo rezerwacji z 1 IP                          |
+| 503    | `PAYMENT_UNAVAILABLE`     | Stripe nie odpowiada / brak konfiguracji płatności |
+| 409    | `INSUFFICIENT_POINTS`     | checkout: za mało punktów na karcie (Etap III)     |
+| 503    | `LOYALTY_UNAVAILABLE`     | Voucherify nie odpowiada / brak konfiguracji       |
+| 409    | `NOT_SOLD_OUT`            | zapis na listę niewyprzedanego wydarzenia (Et. IV) |
+| 401    | `UNAUTHORIZED`            | API partnera / MCP: brak albo zły klucz (Et. V)    |
+| 422    | `IDEMPOTENCY_MISMATCH`    | ten sam `Idempotency-Key`, inne ciało (Et. V)      |
+| 409    | `IDEMPOTENCY_IN_PROGRESS` | żądanie z tym kluczem w toku (Et. V)               |
+| 409    | `NOT_CONFIRMABLE`         | confirm rezerwacji z MCP (Et. V)                   |
 
 Przy 429 i 503 dodajemy nagłówek `Retry-After` (sekundy).
 
@@ -449,7 +503,10 @@ Do czasu podpięcia bazy front pracuje na zaślepkach z `lib/stubs.ts`: spektakl
 - ❌ Oznaczać rezerwację jako opłaconą gdziekolwiek poza webhookiem (i starym `/purchase`)
 - ❌ Brać kwotę płatności z requestu albo z frontu
 - ❌ Używać kluczy `sk_live_…` lub wystawiać klucz Stripe do przeglądarki
-- ❌ Dodawać funkcji spoza Etapu IV bez prośby
+- ❌ Dodawać funkcji spoza Etapu V bez prośby
+- ❌ Tworzyć zdarzeń do partnera poza `lib/partner-events.ts` albo wysyłać inne niż `pending`
+- ❌ Pisać osobnej logiki rezerwacji w API partnera albo MCP — tylko `createReservation()`
+- ❌ Trzymać jawnych kluczy partnerów w bazie, repo albo Trello
 - ❌ Oddawać zwolnione miejsce zwykłej rezerwacji, gdy ktoś czeka na liście tego wydarzenia
 - ❌ Polegać na cronie przy przesuwaniu kolejki — tylko wyzwalacze w żądaniach (`advanceWaitlistQuietly`)
 - ❌ Brać liczbę punktów albo saldo z frontu jako prawdę — saldo sprawdza Voucherify, punkty bilet bierze z próby w bazie
