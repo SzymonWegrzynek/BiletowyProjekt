@@ -116,12 +116,18 @@ export type PromoteReport = { expired: number; cancelled: number };
 export async function promoteDueExpiries(
   now = new Date(),
   limit = 20,
+  // Tylko zdarzenia tego partnera (wysyłka karty B z filtrem, testy).
+  partnerId?: string,
 ): Promise<PromoteReport> {
   const events = partnerEventsCollection();
   const reservations = reservationsCollection();
   const due = await events
     .find(
-      { status: "scheduled", dueAt: { $lte: now } },
+      {
+        status: "scheduled",
+        dueAt: { $lte: now },
+        ...(partnerId ? { partnerId } : {}),
+      },
       { projection: { _id: 1, reservationId: 1 } },
     )
     .sort({ dueAt: 1 })

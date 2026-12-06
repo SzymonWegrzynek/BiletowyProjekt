@@ -317,7 +317,26 @@ export type PartnerEvent = {
   nextAttemptAt?: Date;
   lastError?: string;
   updatedAt: Date;
+  // Stan wysyłki karty B (lib/partner-webhooks.ts):
+  deliveredTo?: string[]; // webhookId, które odpowiedziały 2xx (bez ponowień do nich)
+  lastAttemptAt?: Date;
+  sentAt?: Date; // sent: chwila ostatniego potwierdzenia
 };
+
+// Body POST /api/partner/v1/webhooks. Reguły adresu (https, bez sieci
+// prywatnej) sprawdza dalej webhookUrlProblem() z lib/partner-webhooks.ts.
+export const registerWebhookSchema = z.object(
+  {
+    url: z
+      .string({ error: "Podaj adres URL" })
+      .trim()
+      .min(1, "Podaj adres URL")
+      .max(2048, "Adres jest za długi"),
+  },
+  { error: "Niepoprawne dane" },
+);
+
+export type RegisterWebhookInput = z.infer<typeof registerWebhookSchema>;
 
 // `data` w ciele zdarzenia. Bez imienia i e-maila klienta — partner je zna.
 export type PartnerEventData = {

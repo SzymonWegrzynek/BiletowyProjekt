@@ -2,6 +2,7 @@ import { createMcpHandler, withMcpAuth } from "mcp-handler";
 import { partnerError } from "@/lib/errors";
 import { registerTheatreTools } from "@/lib/mcp-tools";
 import { authenticatePartner, findPartnerByKey } from "@/lib/partners";
+import { deliverPartnerEventsInBackground } from "@/lib/partner-webhooks";
 import { takePartnerSlot } from "@/lib/rate-limit";
 
 // Etap V, karta C — serwer MCP (Streamable HTTP) dla asystentów AI.
@@ -59,6 +60,8 @@ async function handle(request: Request): Promise<Response> {
       { "Retry-After": String(retryAfter) },
     );
   }
+  // Karta B: każde żądanie partnera dokańcza wysyłkę zdarzeń (bez crona).
+  deliverPartnerEventsInBackground();
   return authedHandler(request);
 }
 

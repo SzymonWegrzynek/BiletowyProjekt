@@ -12,6 +12,7 @@ import {
   compensateAttempt,
 } from "@/lib/payment-attempts";
 import { enqueueTicketPurchased } from "@/lib/partner-events";
+import { deliverPartnerEventsInBackground } from "@/lib/partner-webhooks";
 import { reservationIdSchema } from "@/lib/schemas";
 import { sendTicketConfirmation } from "@/lib/server/send-ticket-confirmation";
 import {
@@ -183,7 +184,11 @@ async function handlePaidSession(
         if (updated.waitlistId) await markOfferPaid(reservationId);
         // Etap V: rezerwacja partnera / MCP → ticket.purchased do outboxa.
         // Błąd → 500 i ponowienie, które trafi do gałęzi „ta sama sesja”.
-        if (updated.partnerId) await enqueueTicketPurchased(reservationId);
+        if (updated.partnerId) {
+          await enqueueTicketPurchased(reservationId);
+          // Karta B: wysyłka po odpowiedzi dla Stripe'a (poza transakcją sprzedaży).
+          deliverPartnerEventsInBackground();
+        }
         // Bilet już jest. Punkty dopisujemy po nim — awaria Voucherify
         // zostawia nagrodę "pending", ale nie zabiera biletu.
         await awardPurchasePoints(_id);
@@ -221,7 +226,10 @@ async function handlePaidSession(
   if (existing?.status === "purchased") {
     if (existing.paidSessionId === session.id) {
       if (existing.waitlistId) await markOfferPaid(reservationId);
-      if (existing.partnerId) await enqueueTicketPurchased(reservationId);
+      if (existing.partnerId) {
+        await enqueueTicketPurchased(reservationId);
+        deliverPartnerEventsInBackground();
+      }
       // Ponowienie — przy okazji dokańczamy nagrodę, jeśli poprzednio
       // Voucherify nie odpowiedział (operacja wykona się najwyżej raz).
       await awardPurchasePoints(_id);
