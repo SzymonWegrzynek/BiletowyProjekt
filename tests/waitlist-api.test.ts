@@ -479,32 +479,39 @@ describe.skipIf(!process.env.MONGODB_URI)("Etap IV — karty Pawła", () => {
       vi.stubEnv("WAITLIST_RATE_LIMIT", "2");
       const { eventId } = await soldOutEvent();
       const ip = `10.9.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}`;
-      for (const who of ["l1", "l2"]) {
-        const { res } = await join(
-          eventId,
-          { email: email(who), customerName: who },
-          { ip },
-        );
-        expect(res.status).toBe(201);
+      // 2 × limit + 1 prób: nawet gdy w trakcie zacznie się nowe okno 10 s,
+      // co najmniej jedna musi dostać 429 (w dwóch oknach mieszczą się 4).
+      const attempts = [];
+      for (const who of ["l1", "l2", "l3", "l4", "l5"]) {
+        attempts.push({
+          who,
+          ...(await join(
+            eventId,
+            { email: email(who), customerName: who },
+            { ip },
+          )),
+        });
       }
-      const limited = await join(
-        eventId,
-        { email: email("l3"), customerName: "l3" },
-        { ip },
+      expect(attempts[0].res.status).toBe(201);
+      const limited = attempts.filter((a) => a.res.status === 429);
+      expect(limited.length).toBeGreaterThanOrEqual(1);
+      expect(attempts.every((a) => [201, 429].includes(a.res.status))).toBe(
+        true,
       );
-      expect(limited.res.status).toBe(429);
-      expect(limited.body.code).toBe("RATE_LIMITED");
-      expect(Number(limited.res.headers.get("retry-after"))).toBeGreaterThan(0);
-      expect(
-        await waitlistCollection().countDocuments({
-          eventId,
-          email: email("l3"),
-        }),
-      ).toBe(0);
+      for (const a of limited) {
+        expect(a.body.code).toBe("RATE_LIMITED");
+        expect(Number(a.res.headers.get("retry-after"))).toBeGreaterThan(0);
+        expect(
+          await waitlistCollection().countDocuments({
+            eventId,
+            email: email(a.who),
+          }),
+        ).toBe(0);
+      }
       const other = await join(
         eventId,
-        { email: email("l3"), customerName: "l3" },
-        { ip: `${ip}9` },
+        { email: email(limited[0].who), customerName: limited[0].who },
+        { ip: `10.8.${Math.floor(Math.random() * 250)}.1` },
       );
       expect(other.res.status).toBe(201);
     });
