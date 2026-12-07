@@ -66,6 +66,10 @@ lib/partners.ts                # Etap V: klucze partnerów (hash, Bearer)
 lib/partner-events.ts          # Etap V: outbox zdarzeń do partnera
 lib/mcp-tools.ts               # Etap V: karta C — narzędzia MCP (Paweł)
 lib/partner-api.ts             # Etap V: requirePartner() — klucz (401) + limit (429) dla /api/partner/v1
+lib/partner-idempotency.ts     # Etap V: karta A — Idempotency-Key (withIdempotency)
+lib/event-view.ts              # Etap V: repertuar i widownia wspólne dla publicznego API i partnera
+app/api/partner/v1/events/     # Etap V: karta A — GET lista i /:id
+app/api/partner/v1/reservations/  # Etap V: karta A — POST, GET /:id, POST /:id/confirm (confirmPartnerSale)
 lib/partner-webhooks.ts        # Etap V: karta B — adresy partnera, podpis, wysyłka zdarzeń (Olek)
 app/api/partner/v1/webhooks/   # Etap V: karta B — POST i DELETE /:id
 app/api/cron/partner-events/   # Etap V: karta B — zapasowy Vercel Cron (CRON_SECRET)

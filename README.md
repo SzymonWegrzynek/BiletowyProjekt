@@ -562,6 +562,29 @@ Partnerzy (porównywarki, biura podróży, asystenci AI) sprzedają nasze bilety
 | Adres wyłączony w trakcie ponowień                              | Adresy czytamy przy każdej próbie — wyłączony nie dostaje już nic; bez aktywnego adresu zdarzenie → `failed`                                                                                             |
 | Sekret wycieka w odpowiedziach                                  | Zwracany tylko w `201` rejestracji; `Cache-Control: no-store`                                                                                                                                            |
 
+### API partnera (karta A)
+
+- `GET /api/partner/v1/events`, `/events/:id` — te same dane co publiczne (`lib/event-view.ts`).
+- `POST /api/partner/v1/reservations` → `201 { reservationId, expiresAt }` — `createReservation()` z `partnerId` i `channel: "partner"`; opcjonalnie `Idempotency-Key` (`lib/partner-idempotency.ts`).
+- `POST /api/partner/v1/reservations/:id/confirm` → `{ code }` — `confirmPartnerSale()`: warunkowy zapis `held` → `purchased` z `paidVia: "partner"` (rozliczenie miesięczne) i `ticket.purchased` do outboxa. Ponowienie → ten sam kod.
+- `GET /api/partner/v1/reservations/:id` → `{ status, expiresAt, code? }`.
+- Każdy endpoint zaczyna się od `requirePartner()` (klucz → 401, limit → 429). Testy: `tests/partner-api.test.ts`.
+
+### Zagrożenia Etapu V — API partnera (karta A)
+
+| Zagrożenie                                                    | Jak się bronimy                                                                                                                                                                                  |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Partner ponawia rezerwację po timeoucie (`Idempotency-Key`)   | Rekord `processing` wstawiany na unikalnym indeksie `{ partnerId, key }` — wykonuje tylko ten, kto go wstawił; powtórka z tym samym ciałem → zapamiętana odpowiedź (`Idempotent-Replayed: true`) |
+| Ten sam klucz, inne ciało                                     | Odcisk SHA-256 operacji i ciała (kolejność pól bez znaczenia) → `422 IDEMPOTENCY_MISMATCH`                                                                                                       |
+| Równoległe żądania z jednym kluczem                           | Drugie trafia na E11000 → `409 IDEMPOTENCY_IN_PROGRESS` + `Retry-After`; 20 równoległych = jedna rezerwacja                                                                                      |
+| Żądanie przerwane w połowie blokuje klucz                     | Dzierżawa 30 s (`lockedAt`) — potem ponowienie przejmuje klucz warunkowym zapisem (tylko jedno); 5xx i wyjątek zwalniają klucz, 2xx i 4xx są zapamiętane; klucze żyją 24 h (TTL)                 |
+| Ten sam klucz u dwóch partnerów                               | Klucz liczony osobno dla każdego partnera (`partnerId` w indeksie)                                                                                                                               |
+| Partner zgaduje id cudzej rezerwacji                          | Każdy odczyt i zapis z filtrem `partnerId`; cudza, publiczna i nieistniejąca → ta sama odpowiedź `404 NOT_FOUND`                                                                                 |
+| Confirm po czasie (rezerwacja jeszcze nieposprzątana)         | Filtr zapisu ma `expiresAt > now` (czas, nie status) i `partnerExpiredAt` nieustawione → `410`; po „wygasła” do partnera bilet już nie powstanie                                                 |
+| Confirm równo z webhookiem Stripe'a / 10 równoległych confirm | Jeden warunkowy zapis `status: "held"` → wygrywa dokładnie jeden; ponowny confirm partnera → ten sam kod, a gdy wygrał Stripe → `409 ALREADY_PAID` (bez dwóch kodów i bez rozliczenia partnera)  |
+| Rezerwacja z asystenta AI potwierdzona bez płatności          | Filtr `channel != "mcp"` → `409 NOT_CONFIRMABLE`                                                                                                                                                 |
+| Zalew żądań (asystent w pętli, wiele instancji na Vercelu)    | Licznik w MongoDB (`$inc` z upsertem) na `partnerId`, okno minutowe, wspólny dla API i MCP; 61. żądanie → `429` + `Retry-After`; zły klucz odpada przed licznikiem i nie zużywa limitu           |
+
 ## Hosting
 
 Lekcja E04: gdy webhook płatności się opóźnia, UI po 30 sekundach informuje o oczekiwaniu, sprawdza status co 10 sekund i pozwala sprawdzić go ręcznie; bilet pokazuje wyłącznie po odpowiedzi API `paid` z kodem, nigdy na podstawie powrotu ze Stripe.
