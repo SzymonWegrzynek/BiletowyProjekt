@@ -366,5 +366,8 @@ export type IdempotencyRecord = {
   status: "processing" | "done";
   response?: { status: number; body: unknown };
   createdAt: Date;
+  // processing: chwila wzięcia klucza. Po CLAIM_LEASE_MS (lib/partner-idempotency.ts)
+  // klucz po przerwanym żądaniu może przejąć ponowienie.
+  lockedAt?: Date;
   expiresAt: Date; // TTL
 };

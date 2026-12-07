@@ -6,7 +6,10 @@ import {
   waitlistCollection,
 } from "@/lib/db";
 import type { ErrorCode } from "@/lib/errors";
-import { schedulePartnerExpiry } from "@/lib/partner-events";
+import {
+  enqueueTicketPurchased,
+  schedulePartnerExpiry,
+} from "@/lib/partner-events";
 import { reservationExpiresAt } from "@/lib/reservation";
 import type {
   CreateReservationInput,
@@ -14,6 +17,7 @@ import type {
   ReservationApiStatus,
   ReservationChannel,
 } from "@/lib/schemas";
+import { generateTicketCode } from "@/lib/ticket";
 import { planSeats } from "@/lib/waitlist-api";
 import { advanceWaitlistQuietly } from "@/lib/waitlist-queue";
 
@@ -210,4 +214,101 @@ export async function findPartnerReservation(
       ? { code: reservation.code }
       : {}),
   };
+}
+
+export type ConfirmPartnerSaleResult =
+  { ok: true; code: string } | { ok: false; code: ErrorCode; message?: string };
+
+const MAX_CODE_ATTEMPTS = 3;
+
+// Etap V, karta A — POST /api/partner/v1/reservations/:id/confirm.
+// Partner sprzedał bilet u siebie (rozliczenie miesięczne, paidVia "partner").
+// Jeden warunkowy zapis held → purchased: przy równoległym confirm, webhooku
+// Stripe'a albo wygaśnięciu wygrywa dokładnie jeden — dla reszty filtr już
+// nie pasuje (bez „sprawdź, potem zapisz”). Potem tylko odczyt, by
+// powiedzieć dlaczego:
+// - brak / cudza / publiczna → NOT_FOUND
+// - z MCP (opłaca ją klient Stripe'em) → NOT_CONFIRMABLE
+// - już potwierdzona przez partnera → ten sam kod (ponowienie po timeoucie)
+// - opłacona przez klienta Stripe'em → ALREADY_PAID (bilet jest, ale to nie
+//   sprzedaż partnera — nie trafia do rozliczenia)
+// - wygasła (także jeszcze nieposprzątana: liczy się expiresAt) → 410
+export async function confirmPartnerSale(
+  partnerId: string,
+  reservationId: string,
+  now: Date,
+): Promise<ConfirmPartnerSaleResult> {
+  if (!/^[0-9a-f]{24}$/i.test(reservationId)) {
+    return {
+      ok: false,
+      code: "NOT_FOUND",
+      message: "Nie ma takiej rezerwacji",
+    };
+  }
+  const _id = new ObjectId(reservationId);
+  const reservations = reservationsCollection();
+
+  for (let attempt = 1; attempt <= MAX_CODE_ATTEMPTS; attempt++) {
+    try {
+      const updated = await reservations.findOneAndUpdate(
+        {
+          _id,
+          partnerId,
+          status: "held",
+          expiresAt: { $gt: now },
+          channel: { $ne: "mcp" },
+          // Partner dostał już reservation.expired — biletu nie będzie.
+          partnerExpiredAt: { $exists: false },
+        },
+        {
+          $set: {
+            status: "purchased",
+            code: generateTicketCode(),
+            paidAt: now,
+            paidVia: "partner",
+          },
+        },
+        { returnDocument: "after", projection: { code: 1 } },
+      );
+      if (updated?.code) {
+        // Idempotentne (_id zdarzenia stały); scheduled reservation.expired
+        // rozstrzygnie się jako cancelled.
+        await enqueueTicketPurchased(reservationId, now);
+        return { ok: true, code: updated.code };
+      }
+      break;
+    } catch (error) {
+      // E11000 może tu dać tylko kolizja kodu biletu → losujemy nowy.
+      const codeCollision =
+        error instanceof MongoServerError && error.code === DUPLICATE_KEY;
+      if (!codeCollision || attempt === MAX_CODE_ATTEMPTS) throw error;
+    }
+  }
+
+  const existing = await reservations.findOne(
+    { _id, partnerId },
+    { projection: { status: 1, code: 1, channel: 1, paidVia: 1 } },
+  );
+  if (!existing) {
+    return {
+      ok: false,
+      code: "NOT_FOUND",
+      message: "Nie ma takiej rezerwacji",
+    };
+  }
+  if (existing.channel === "mcp") return { ok: false, code: "NOT_CONFIRMABLE" };
+  if (existing.status === "purchased" && existing.code) {
+    if (existing.paidVia === "partner") {
+      // Ponowienie: dokańczamy też zdarzenie, gdyby pierwsze żądanie
+      // przerwało się między zapisem biletu a outboxem.
+      await enqueueTicketPurchased(reservationId, now);
+      return { ok: true, code: existing.code };
+    }
+    return {
+      ok: false,
+      code: "ALREADY_PAID",
+      message: "Tę rezerwację opłacił już klient — nie potwierdzaj jej",
+    };
+  }
+  return { ok: false, code: "RESERVATION_EXPIRED" };
 }
