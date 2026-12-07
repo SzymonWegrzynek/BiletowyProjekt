@@ -85,10 +85,19 @@ describe.skipIf(!process.env.MONGODB_URI)("events z bazy", () => {
       const events: Event[] = await res.json();
       const found = events.find((e) => e._id === EVENT._id);
       expect(found).toEqual(EVENT);
+      // Etap IV: `seats` (plan miejsc, np. waitlist-test) jest opcjonalne.
       for (const e of events) {
-        expect(Object.keys(e).sort()).toEqual(
+        const keys = Object.keys(e).filter((k) => k !== "seats");
+        expect(keys.sort()).toEqual(
           ["_id", "date", "price", "stage", "time", "title"].sort(),
         );
+        if ("seats" in e) {
+          expect((e as { seats: unknown }).seats).toEqual(
+            expect.arrayContaining([
+              expect.stringMatching(/^[A-H]([1-9]|10)$/),
+            ]),
+          );
+        }
       }
     });
   });
