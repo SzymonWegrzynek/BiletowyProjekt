@@ -61,8 +61,8 @@ const eventSchema = z.object({
   data: z.unknown().optional(),
 });
 
-// Gotowy handler do podłączenia w route.ts, gdy istnieje prawdziwe markOfferMissed.
-// Brak fikcyjnego backendu i brak endpointu, który potwierdza niewykonaną zmianę.
+// Route podpina rzeczywiste markOfferMissed z B; fabryka pozwala także
+// sprawdzić błędy zależności bez zmieniania ścieżki produkcyjnej.
 export function createResendWebhookHandler({
   markOfferMissed,
   flush = sendPendingOfferMails,
